@@ -440,6 +440,10 @@ void PIMRank::doPIM(BusPacket* packet)
 
 void PIMRank::doPIMBlock(BusPacket* packet, PIMCmd cCmd, int pimblock_id)
 {
+    if (packet != nullptr &&
+        (packet->tag == "PIM_SWAP_RD" || packet->tag == "PIM_SWAP_WB_A" ||
+         packet->tag == "PIM_SWAP_WB_B"))
+        return;
     if (packet != nullptr)
         packet->phase3_operand_denied = false;
     const auto denied = [packet]() {
@@ -448,7 +452,7 @@ void PIMRank::doPIMBlock(BusPacket* packet, PIMCmd cCmd, int pimblock_id)
     if (cCmd.type_ == PIMCmdType::FILL || cCmd.type_ == PIMCmdType::MOV)
     {
         BurstType bst;
-        bool is_auto = (cCmd.type_ == PIMCmdType::FILL) ? true : false;
+        bool is_auto = (cCmd.type_ == PIMCmdType::FILL || cCmd.isAuto_) ? true : false;
 
         readOpd(pimblock_id, bst, cCmd.src0_, packet, cCmd.src0Idx_, is_auto, false);
         if (denied() || operandInvalid_)

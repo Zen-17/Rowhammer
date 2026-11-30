@@ -23,8 +23,9 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
 {
     const bool ours = scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0;
     if (scheme != "FIX" && scheme != "ADA" && !ours && scheme != "PARA" && scheme != "NONE" &&
-        scheme != "REACT")
-        throw std::invalid_argument("region scheme is not one of FIX, ADA, OURS, PARA, REACT, NONE");
+        scheme != "REACT" && scheme != "REACT_B0")
+        throw std::invalid_argument(
+            "region scheme is not one of FIX, ADA, OURS, PARA, REACT, REACT_B0, NONE");
     if (!(scale > 0.0 && scale <= 1.0))
         throw std::invalid_argument("threshold_scale must be in (0, 1]");
     if (g <= 0.0 || c <= 0.0)
@@ -42,7 +43,7 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
     scrubOn_ = scheme != "OURS-SCRUB";
     epochCorrupt_ = scheme == "OURS-EPOCH";
     detector_ = scheme == "ADA" || (ours && scheme != "OURS-DET");
-    recovery_ = scheme == "REACT" || scheme == "PARA" || ours;
+    recovery_ = scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" || ours;
     const double hc = kHcMin * scale;
     const double safe = hc / g;
     const unsigned detect = scaledPeriod(static_cast<double>(kDetect) * scale);
@@ -173,7 +174,7 @@ unsigned RegionMap::period(unsigned region) const
 {
     if (scheme_ == "FIX")
         return r1_;
-    if (scheme_ == "NONE" || scheme_ == "PARA" || scheme_ == "REACT")
+    if (scheme_ == "NONE" || scheme_ == "PARA" || scheme_ == "REACT" || scheme_ == "REACT_B0")
         return 0;
     if (scheme_ == "OURS" && !detector_ && !allowCeFastPeriod_)
         return r0_;

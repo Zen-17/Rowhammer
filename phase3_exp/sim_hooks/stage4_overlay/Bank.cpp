@@ -89,6 +89,8 @@ unsigned Bank::mappedRow(const BusPacket* packet) const
 
 void Bank::read(BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
 {
+    if (busPacket != nullptr && busPacket->tag == "SWAP_MOV")
+        return;
     dataAccessCount_++;
     const unsigned row = mappedRow(busPacket);
     const bool logical = busPacket != nullptr && phase3IsLogicalDataTag(busPacket->tag);
@@ -202,6 +204,8 @@ void Bank::read(BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
 
 void Bank::write(const BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
 {
+    if (busPacket != nullptr && busPacket->tag == "SWAP_MOV")
+        return;
     (void)cycle;
     dataAccessCount_++;
     const unsigned row = mappedRow(busPacket);

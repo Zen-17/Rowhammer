@@ -180,6 +180,8 @@ struct ClosedLoopOptions
     double paraP = 0.01171875;
     std::string swapMode = "v1";
     std::string genMode = "HBM2";
+    std::string accessMode = "reuse";
+    int repeats = 1;
     unsigned regionN = 64u;
     unsigned mgK = 15u;
     uint64_t reportDelay = 32ull;
@@ -205,6 +207,19 @@ struct ClosedLoopOptions
         return 1.5;
     }
 
+    double effectiveC() const
+    {
+        if (swapMode == "pim")
+        {
+            const double g = effectiveMarginG();
+            const double safe = (14531.0 * scale) / g;
+            // 1 KiB row = 4 chunks of 256 B; worst-case closed-chunk AB_ACTs per moved row:
+            // a_max = 2 * N_chunk = 8 (over 2 consecutive epochs: Delta_swap = 16).
+            return (safe > 32.0) ? (2.0 * safe / (safe - 16.0)) : 2.5;
+        }
+        return 2.0;
+    }
+
     double effectiveParaP() const
     {
         if (scheme == "PARA" && scale < 1.0 && scale > 0.0)
@@ -216,7 +231,8 @@ struct ClosedLoopOptions
     {
         if (disableSwapScrub)
             return false;
-        if (scheme == "NONE" || scheme == "REACT" || scheme == "PARA" || scheme == "OURS-SCRUB")
+        if (scheme == "NONE" || scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" ||
+            scheme == "OURS-SCRUB")
             return false;
         return true;
     }
@@ -247,13 +263,14 @@ struct ClosedLoopOptions
 
 void validateOptions(const ClosedLoopOptions& opts)
 {
-    if (opts.workload != "W2" && opts.workload != "DEC")
-        throw std::invalid_argument("workload must be W2 or DEC");
+    if (opts.workload != "W1" && opts.workload != "W2" && opts.workload != "W4" &&
+        opts.workload != "GEMV" && opts.workload != "DEC")
+        throw std::invalid_argument("workload must be W1, W2, W4, GEMV, or DEC");
     const bool validScheme =
-        opts.scheme == "NONE" || opts.scheme == "REACT" || opts.scheme == "PARA" ||
-        opts.scheme == "FIX" || opts.scheme == "ADA" || opts.scheme == "OURS" ||
-        opts.scheme == "OURS-CE" || opts.scheme == "OURS-SCRUB" || opts.scheme == "OURS-EPOCH" ||
-        opts.scheme == "OURS-G1.5" || opts.scheme == "OURS-DET";
+        opts.scheme == "NONE" || opts.scheme == "REACT" || opts.scheme == "REACT_B0" ||
+        opts.scheme == "PARA" || opts.scheme == "FIX" || opts.scheme == "ADA" ||
+        opts.scheme == "OURS" || opts.scheme == "OURS-CE" || opts.scheme == "OURS-SCRUB" ||
+        opts.scheme == "OURS-EPOCH" || opts.scheme == "OURS-G1.5" || opts.scheme == "OURS-DET";
     if (!validScheme)
         throw std::invalid_argument("unsupported scheme: " + opts.scheme);
     if (opts.attack != "NO_ATK" && opts.attack != "A1" && opts.attack != "A2" &&
@@ -261,8 +278,13 @@ void validateOptions(const ClosedLoopOptions& opts)
         throw std::invalid_argument("unsupported attack: " + opts.attack);
     if (!(opts.scale > 0.0 && opts.scale <= 1.0))
         throw std::invalid_argument("scale must be in (0, 1]");
-    if (opts.swapMode != "v1" && opts.swapMode != "v2")
-        throw std::invalid_argument("swap-mode must be v1 or v2");
+    if (opts.swapMode != "v1" && opts.swapMode != "v2" && opts.swapMode != "mc" &&
+        opts.swapMode != "pim")
+        throw std::invalid_argument("swap-mode must be v1, v2, mc, or pim");
+    if (opts.accessMode != "reuse" && opts.accessMode != "streaming")
+        throw std::invalid_argument("access-mode must be reuse or streaming");
+    if (opts.repeats < 1)
+        throw std::invalid_argument("repeats must be >= 1");
     if (opts.genMode != "HBM2" && opts.genMode != "HBM3_STYLE")
         throw std::invalid_argument("gen-mode must be HBM2 or HBM3_STYLE");
     if (opts.reportGranularity != "page" && opts.reportGranularity != "codeword" &&
@@ -292,6 +314,8 @@ ClosedLoopOptions parseClosedLoopOptions()
     opts.paraP = std::strtod(envOr("PHASE3_PARA_P", "0.01171875").c_str(), nullptr);
     opts.swapMode = envOr("PHASE3_SWAP_MODE", "v1");
     opts.genMode = envOr("PHASE3_GEN_MODE", "HBM2");
+    opts.accessMode = envOr("PHASE3_ACCESS", "reuse");
+    opts.repeats = std::atoi(envOr("PHASE3_REPEAT", "1").c_str());
     opts.regionN = static_cast<unsigned>(std::strtoul(envOr("PHASE3_REGION_N", "64").c_str(), nullptr, 10));
     opts.mgK = static_cast<unsigned>(std::strtoul(envOr("PHASE3_MG_K", "15").c_str(), nullptr, 10));
     opts.reportDelay = std::strtoull(envOr("PHASE3_REPORT_DELAY", "32").c_str(), nullptr, 10);
@@ -355,6 +379,10 @@ ClosedLoopOptions parseClosedLoopOptions()
             opts.swapMode = needValue();
         else if (flag == "--gen-mode")
             opts.genMode = needValue();
+        else if (flag == "--access-mode")
+            opts.accessMode = needValue();
+        else if (flag == "--repeats")
+            opts.repeats = std::atoi(needValue().c_str());
         else if (flag == "--region-n")
             opts.regionN = static_cast<unsigned>(std::strtoul(needValue().c_str(), nullptr, 10));
         else if (flag == "--mg-k")
@@ -591,6 +619,24 @@ struct ObserverDetacher
     }
 };
 
+struct RegionDetacher
+{
+    ActivationObserver* observer = nullptr;
+    RegionMap* region = nullptr;
+
+    RegionDetacher(ActivationObserver* obs, RegionMap* r) : observer(obs), region(r)
+    {
+        if (observer != nullptr)
+            observer->attachRegion(nullptr);
+    }
+
+    ~RegionDetacher()
+    {
+        if (observer != nullptr)
+            observer->attachRegion(region);
+    }
+};
+
 struct ClosedLoopSession
 {
     std::shared_ptr<DRAMSim::Phase1FeederMemory> feeder;
@@ -603,11 +649,16 @@ struct ClosedLoopSession
     LiveSwapContext live;
     std::vector<std::pair<unsigned, unsigned>> moves;
     std::string swapMode = "v1";
+    double effectiveC = 2.0;
     bool scrub = false;
     bool ceFeedback = false;
     bool detector = false;
     bool epochCheck = true;
     uint64_t swapCycles = 0;
+    uint64_t swapAbActs = 0;
+    uint64_t swapBankActs = 0;
+    uint64_t swapDqBytes = 0;
+    uint64_t swapBankGrfBytes = 0;
     std::size_t billedMoves = 0;
     uint64_t paraCycles = 0;
     uint64_t billedParaSb = 0;
@@ -620,6 +671,7 @@ struct ClosedLoopSession
           observer(0),
           codec(DRAMSim::Phase1Address::fromConfiguration()),
           swapMode(opts.swapMode),
+          effectiveC(opts.effectiveC()),
           scrub(opts.effectiveScrub()),
           ceFeedback(opts.effectiveCeFeedback()),
           detector(opts.effectiveDetector()),
@@ -640,12 +692,12 @@ struct ClosedLoopSession
             throw std::runtime_error("closed-loop session did not attach a DRAMSim::Rank");
 
         const double g = opts.effectiveMarginG();
-        region.configure(opts.scheme, g, 2.0, opts.scale);
+        region.configure(opts.scheme, g, effectiveC, opts.scale);
         region.setSeed(opts.seed);
         if (opts.regionN != 64u || opts.mgK != 15u)
             region.setGeometry(opts.regionN, opts.mgK);
-        if (opts.hasMarginG)
-            region.setMarginG(g, 2.0, opts.scale);
+        if (opts.hasMarginG || swapMode == "pim")
+            region.setMarginG(g, effectiveC, opts.scale);
         region.setScrubEnabled(scrub);
         region.setCeFeedback(ceFeedback);
         if (!detector)
@@ -678,6 +730,8 @@ struct ClosedLoopSession
         model.configure(opts.seed, opts.scale, opts.genMode);
         model.setDistribution(opts.hcDist, opts.vrdMax);
         model.setCodewordInjector(&injectCodewordRank, rank);
+        if (swapMode == "pim" || swapMode == "mc" || swapMode == "v2")
+            model.setCommandOnlySwap(true);
 
         observer.attachDisturbance(&model);
         observer.attachRegion(&region);
@@ -720,43 +774,141 @@ struct ClosedLoopSession
             swapCycles += added;
             return;
         }
-        // v2: issue real controller-queued SB row-swap bursts across the 4 parallel bank groups
-        // (banks 0, 4, 8, 12 interleaved per column so bank groups overlap within queue depth)
-        // using unreserved rows (< 8192), draining per swap pair.
-        ObserverDetacher guard(&observer, &model, &region);
+        if (swapMode == "pim")
+        {
+            static const std::vector<DRAMSim::PIMCmd> kSwapCrf = {
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::FILL, DRAMSim::PIMOpdType::GRF_A,
+                                DRAMSim::PIMOpdType::EVEN_BANK),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::FILL, DRAMSim::PIMOpdType::GRF_B,
+                                DRAMSim::PIMOpdType::EVEN_BANK),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::NOP, 7),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::NOP, 7),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::JUMP, 3, 5),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::FILL, DRAMSim::PIMOpdType::GRF_A,
+                                DRAMSim::PIMOpdType::ODD_BANK),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::FILL, DRAMSim::PIMOpdType::GRF_B,
+                                DRAMSim::PIMOpdType::ODD_BANK),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::NOP, 7),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::NOP, 7),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::JUMP, 3, 5),
+                DRAMSim::PIMCmd(DRAMSim::PIMCmdType::EXIT, 0),
+            };
+            std::vector<DRAMSim::PIMCmd> swapCmds = kSwapCrf;
+            BurstType nullBst;
+            BurstType bstHabPim;
+            BurstType bstHab;
+            kernel->setControl(&bstHabPim, true, 0, false, false);
+            kernel->setControl(&bstHab, false, 0, false, false);
+            uint64_t added = 0;
+            {
+                ObserverDetacher guard(&observer, &model, &region);
+                kernel->parkIn();
+                kernel->changePIMMode(DRAMSim::dramMode::SB, DRAMSim::dramMode::HAB);
+                kernel->programCrf(swapCmds);
+                added += drain(*feeder, 16000000ull);
+            }
+            const uint64_t actsBefore = model.activateCount();
+            {
+                RegionDetacher regGuard(&observer, &region);
+                for (std::size_t idx = billedMoves; idx < moves.size(); ++idx)
+                {
+                    const unsigned rawS = moves[idx].first;
+                    const unsigned rawD = moves[idx].second;
+                    const unsigned sRow = (rawS < 8192u) ? rawS : (7000u + (rawS % 256u));
+                    const unsigned dRow = (rawD < 8192u) ? rawD : (7000u + (rawD % 256u));
+                    kernel->addTransactionAll(true, 0, 0, 0x3fff, 0x0, "PIM", &bstHabPim, true, 1);
+                    for (unsigned ch = 0; ch < 4u; ++ch)
+                    {
+                        const int col = static_cast<int>(ch * 8u);
+                        kernel->addTransactionAll(false, 0, 0, static_cast<int>(sRow), col,
+                                                  "PIM_SWAP_RD", &nullBst, true, 8);
+                        kernel->addTransactionAll(false, 0, 0, static_cast<int>(dRow), col,
+                                                  "PIM_SWAP_RD", &nullBst, true, 8);
+                        kernel->addTransactionAll(true, 0, 0, static_cast<int>(dRow), col,
+                                                  "PIM_SWAP_WB_A", &nullBst, true, 8);
+                        kernel->addTransactionAll(true, 0, 0, static_cast<int>(sRow), col,
+                                                  "PIM_SWAP_WB_B", &nullBst, true, 8);
+                    }
+                    for (unsigned ch = 0; ch < 4u; ++ch)
+                    {
+                        const int col = static_cast<int>(ch * 8u);
+                        kernel->addTransactionAll(false, 0, 1, static_cast<int>(sRow), col,
+                                                  "PIM_SWAP_RD", &nullBst, true, 8);
+                        kernel->addTransactionAll(false, 0, 1, static_cast<int>(dRow), col,
+                                                  "PIM_SWAP_RD", &nullBst, true, 8);
+                        kernel->addTransactionAll(true, 0, 1, static_cast<int>(dRow), col,
+                                                  "PIM_SWAP_WB_A", &nullBst, true, 8);
+                        kernel->addTransactionAll(true, 0, 1, static_cast<int>(sRow), col,
+                                                  "PIM_SWAP_WB_B", &nullBst, true, 8);
+                    }
+                    kernel->addTransactionAll(true, 0, 0, 0x3fff, 0x0, "PIM", &bstHab, true, 1);
+                    added += drain(*feeder, 16000000ull);
+                }
+            }
+            const uint64_t deltaActs = model.activateCount() - actsBefore;
+            swapBankActs += deltaActs;
+            swapAbActs += deltaActs / 8ull;
+            swapBankGrfBytes += static_cast<uint64_t>(freshCount) * 16ull * 1024ull * 4ull;
+            {
+                ObserverDetacher guard(&observer, &model, &region);
+                kernel->changePIMMode(DRAMSim::dramMode::HAB, DRAMSim::dramMode::SB);
+                kernel->parkOut();
+                added += drain(*feeder, 16000000ull);
+            }
+            billedMoves = moves.size();
+            cycles += added;
+            swapCycles += added;
+            return;
+        }
+        // mc / v2: full 16-bank 4-BG parallel external DQ/TSV SB row-swap bursts
+        // (4 waves of 4 banks across the 4 bank groups so all 16 banks move honestly,
+        // with open-page row hit on write dRow).
+        RegionDetacher regGuard(&observer, &region);
+        const uint64_t actsBefore = model.activateCount();
         DRAMSim::BurstType scratchBurst;
         const unsigned cols = codec.geometry().burst_columns();
         uint64_t added = 0;
         for (std::size_t idx = billedMoves; idx < moves.size(); ++idx)
         {
-            const unsigned sRow = 7000u + static_cast<unsigned>((idx * 2u) % 256u);
-            const unsigned dRow = sRow + 1u;
-            for (unsigned col = 0; col < cols; ++col)
+            const unsigned rawS = moves[idx].first;
+            const unsigned rawD = moves[idx].second;
+            const unsigned sRow = (rawS < 8192u) ? rawS : (7000u + (rawS % 256u));
+            const unsigned dRow = (rawD < 8192u) ? rawD : (7000u + (rawD % 256u));
+            for (unsigned sub = 0; sub < 4u; ++sub)
             {
-                for (unsigned b = 0; b < 4u; ++b)
-                    feeder->addTransaction(false, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, b * 4u, sRow, col}),
-                                           "SWAP_MOV", &scratchBurst);
+                for (unsigned col = 0; col < cols; ++col)
+                {
+                    for (unsigned bg = 0; bg < 4u; ++bg)
+                        feeder->addTransaction(
+                            false, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, bg * 4u + sub, sRow, col}),
+                            "SWAP_MOV", &scratchBurst);
+                }
+                for (unsigned col = 0; col < cols; ++col)
+                {
+                    for (unsigned bg = 0; bg < 4u; ++bg)
+                        feeder->addTransaction(
+                            false, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, bg * 4u + sub, dRow, col}),
+                            "SWAP_MOV", &scratchBurst);
+                }
+                for (unsigned col = 0; col < cols; ++col)
+                {
+                    for (unsigned bg = 0; bg < 4u; ++bg)
+                        feeder->addTransaction(
+                            true, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, bg * 4u + sub, dRow, col}),
+                            "SWAP_MOV", &scratchBurst);
+                }
+                for (unsigned col = 0; col < cols; ++col)
+                {
+                    for (unsigned bg = 0; bg < 4u; ++bg)
+                        feeder->addTransaction(
+                            true, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, bg * 4u + sub, sRow, col}),
+                            "SWAP_MOV", &scratchBurst);
+                }
+                added += drain(*feeder, 16000000ull);
             }
-            for (unsigned col = 0; col < cols; ++col)
-            {
-                for (unsigned b = 0; b < 4u; ++b)
-                    feeder->addTransaction(false, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, b * 4u, dRow, col}),
-                                           "SWAP_MOV", &scratchBurst);
-            }
-            for (unsigned col = 0; col < cols; ++col)
-            {
-                for (unsigned b = 0; b < 4u; ++b)
-                    feeder->addTransaction(true, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, b * 4u, dRow, col}),
-                                           "SWAP_MOV", &scratchBurst);
-            }
-            for (unsigned col = 0; col < cols; ++col)
-            {
-                for (unsigned b = 0; b < 4u; ++b)
-                    feeder->addTransaction(true, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, b * 4u, sRow, col}),
-                                           "SWAP_MOV", &scratchBurst);
-            }
-            added += drain(*feeder, 16000000ull);
         }
+        swapBankActs += (model.activateCount() - actsBefore);
+        swapDqBytes += static_cast<uint64_t>(freshCount) * 16ull * 1024ull * 4ull;
         billedMoves = moves.size();
         cycles += added;
         swapCycles += added;
@@ -942,7 +1094,19 @@ struct ClosedLoopResult
     uint64_t scrubWrites = 0;
     uint64_t scrubCycles = 0;
     uint64_t swapCycles = 0;
+    uint64_t swapCount = 0;
+    uint64_t swapAbActs = 0;
+    uint64_t swapBankActs = 0;
+    uint64_t swapDqBytes = 0;
+    uint64_t swapBankGrfBytes = 0;
     uint64_t paraCycles = 0;
+    uint64_t paraCommands = 0;
+    uint64_t paraSbCommands = 0;
+    uint64_t paraAbCommands = 0;
+    uint64_t totalBankActs = 0;
+    double cEffective = 2.0;
+    unsigned r0 = 0;
+    unsigned r1 = 0;
     uint64_t restoredTiles = 0;
     uint64_t modelScrubs = 0;
     unsigned computeErrors = 0;
@@ -1145,11 +1309,15 @@ void runAttackWave(const ClosedLoopOptions& opts, ClosedLoopSession& session,
         return;
     DRAMSim::BurstType background;
     DRAMSim::BurstType activated;
-    const bool batchDistinct = (opts.attack == "A3");
+    const bool batchDistinct = (opts.attack == "A3" || opts.attack == "A2");
     uint64_t remaining = steps;
     while (remaining > 0ull)
     {
-        const uint64_t batch = batchDistinct ? std::min<uint64_t>(8ull, remaining) : 1ull;
+        uint64_t batch = 1ull;
+        if (opts.attack == "A3")
+            batch = std::min<uint64_t>(8ull, remaining);
+        else if (opts.attack == "A2")
+            batch = std::min<uint64_t>(8ull - (stepCounter % 8ull), remaining);
         for (uint64_t b = 0; b < batch; ++b)
         {
             const unsigned victim = session.region.physical(result.attackRow);
@@ -1200,6 +1368,164 @@ struct DirectInjectSpec
     bool dropCheckpoint = false;
 };
 
+void populateTelemetry(const ClosedLoopSession& session, ClosedLoopResult& result)
+{
+    result.swapCycles = session.swapCycles;
+    result.swapCount = session.region.swapCount();
+    result.swapAbActs = session.swapAbActs;
+    result.swapBankActs = session.swapBankActs;
+    result.swapDqBytes = session.swapDqBytes;
+    result.swapBankGrfBytes = session.swapBankGrfBytes;
+    result.paraCycles = session.paraCycles;
+    result.paraCommands = session.region.paraCommands();
+    result.paraSbCommands = session.region.paraSbCommands();
+    result.paraAbCommands = session.region.paraAbCommands();
+    result.totalBankActs = session.model.activateCount();
+    result.cEffective = session.effectiveC;
+    result.r0 = session.region.r0();
+    result.r1 = session.region.r1();
+}
+
+void runSustainedBenignInternal(const ClosedLoopOptions& opts, ClosedLoopSession& session,
+                                DRAMSim::Phase1Reports& reports, ClosedLoopResult& result)
+{
+    auto workloadResultRow = [](const std::string& wl) -> unsigned {
+        if (wl == "DEC")
+            return 2384u;
+        if (wl == "W2")
+            return 640u;
+        if (wl == "GEMV")
+            return 512u;
+        if (wl == "W4")
+            return 35u;
+        return 256u;
+    };
+    int stride = 512;
+    if (opts.workload == "W2")
+        stride = 768;
+    else if (opts.workload == "GEMV")
+        stride = 160;
+    else if (opts.workload == "DEC")
+        stride = 256;
+    else if (opts.workload == "W4")
+        stride = 64;
+
+    const unsigned outRow = workloadResultRow(opts.workload);
+    result.attackRow = outRow;
+    result.scoreRow = outRow;
+    result.physicalVictim = session.region.physical(outRow);
+
+    DRAMSim::BurstType bgPattern = positiveBurst(0, 9);
+    const std::vector<BurstType> cleanGemvRow(32, positiveBurst(0, 7));
+    if (opts.workload == "GEMV" || opts.workload == "DEC")
+        preloadRow(*session.kernel, cleanGemvRow, 0u);
+    else
+        preloadRow(*session.kernel, cleanGemvRow, outRow);
+    result.hostTx += 1;
+    result.cycles += drainReports(*session.feeder, reports, 8000000ull);
+
+    NumpyBurstType gemvWeight;
+    NumpyBurstType gemvInput;
+    if (opts.workload == "GEMV" || opts.workload == "DEC")
+    {
+        gemvWeight.bShape.push_back(256);
+        gemvWeight.bShape.push_back(128);
+        gemvWeight.bData.assign(4096, positiveBurst(0, 7));
+        gemvInput.bShape.push_back(1);
+        gemvInput.bShape.push_back(128);
+        gemvInput.bData.assign(4096, positiveBurst(0, 8));
+    }
+
+    int lastShift = 0;
+    for (int batch = 0; batch < opts.repeats; ++batch)
+    {
+        const int shift = (opts.accessMode == "streaming") ? (batch * stride) : 0;
+        if (shift > 7000)
+            break;
+        lastShift = shift;
+        const size_t before = session.feeder->pendingCount();
+        if (opts.workload == "W1")
+        {
+            session.kernel->executeEltwise(48 * 128, pimBankType::ALL_BANK, KernelType::ADD,
+                                           shift, 256 + shift, 128 + shift);
+        }
+        else if (opts.workload == "W2")
+        {
+            const int dim = 48 * 128;
+            session.kernel->executeEltwise(dim, pimBankType::ALL_BANK, KernelType::ADD, shift,
+                                           256 + shift, 128 + shift);
+            session.kernel->executeEltwise(dim, pimBankType::ALL_BANK, KernelType::MUL, 256 + shift,
+                                           512 + shift, 384 + shift);
+            session.kernel->executeEltwise(dim, pimBankType::ALL_BANK, KernelType::RELU,
+                                           512 + shift, static_cast<int>(outRow) + shift, 0);
+        }
+        else if (opts.workload == "W4")
+        {
+            session.kernel->executeEltwise(48 * 128, pimBankType::ALL_BANK, KernelType::ADD,
+                                           shift, 2 + shift, 1 + shift);
+            for (int i = 0; i < 16; ++i)
+            {
+                session.kernel->executeEltwise(48 * 128, pimBankType::ALL_BANK, KernelType::MUL,
+                                               2 + shift, 19 + i + shift, 3 + i + shift);
+                session.kernel->executeEltwise(48 * 128, pimBankType::ALL_BANK, KernelType::RELU,
+                                               19 + i + shift, 35 + i + shift, 0);
+            }
+        }
+        else if (opts.workload == "GEMV" || opts.workload == "DEC")
+        {
+            phase3GemvRowBias = shift;
+            const int rep = (opts.workload == "DEC") ? 3 : 1;
+            for (int r = 0; r < rep; ++r)
+                session.kernel->executeGemv(&gemvWeight, &gemvInput, false);
+            if (opts.workload == "DEC")
+            {
+                session.kernel->executeEltwise(128, pimBankType::ALL_BANK, KernelType::ADD,
+                                               2000 + shift, 2256 + shift, 2128 + shift);
+                session.kernel->executeEltwise(128, pimBankType::ALL_BANK, KernelType::RELU,
+                                               2256 + shift, static_cast<int>(outRow) + shift, 0);
+            }
+            phase3GemvRowBias = 0;
+        }
+        result.usefulPimItems += session.feeder->pendingCount() - before;
+        // Inject 20% uniform benign host background traffic outside kernel operands.
+        for (int bg = 0; bg < 16; ++bg)
+        {
+            const unsigned bgBank = (bg % 2 == 0) ? 1u : 3u;
+            const unsigned bgRow = 5000u + static_cast<unsigned>((batch * 16 + bg) % 256);
+            enqueueWriteCol(*session.feeder, session.codec, bgBank, bgRow, 0u, bgPattern, "HOST_BG");
+            result.hostTx += 1;
+        }
+        result.cycles += drainReports(*session.feeder, reports, 16000000ull);
+        session.flushSwaps(result.cycles);
+    }
+
+    const unsigned finalRow = outRow + static_cast<unsigned>(lastShift);
+    DRAMSim::BurstType readSlot;
+    enqueueReadCol(*session.feeder, session.codec, 0u, finalRow, 0u, readSlot, "HOST_BG");
+    result.hostTx += 1;
+    result.cycles += drainReports(*session.feeder, reports, 8000000ull);
+    session.flushSwaps(result.cycles);
+
+    result.physicalVictimEnd = session.region.physical(result.attackRow);
+    for (const DRAMSim::Bank& bank : session.rank->banks)
+        result.scrubWrites += bank.phase1ScrubWrites();
+    result.scrubCycles = hbm2ScrubCycles(result.scrubWrites);
+    result.cycles += result.scrubCycles;
+    result.flips = session.model.cumulativeFlips();
+    result.latent = countLatentFaults(*session.rank, session.region, {finalRow},
+                                      session.codec.geometry().burst_columns());
+    result.bitExact = (result.flips == 0ull && result.latent == 0ull);
+    result.erroneousCommit = !result.bitExact;
+    result.modelScrubs = session.model.scrubbedCount();
+    result.ce = reports.internalCe();
+    result.ue = reports.internalUe();
+    result.onDieMaskedCe = reports.onDieMaskedCe();
+    result.level = session.region.level(result.attackRow / opts.regionN);
+    result.sawL2 = session.region.sawL2();
+    result.pimItems = result.usefulPimItems;
+    populateTelemetry(session, result);
+}
+
 ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
                                        const DirectInjectSpec* injectSpec = nullptr)
 {
@@ -1223,6 +1549,14 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
             bank.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &reports);
             bank.setPhase1Scrub(session.scrub);
             bank.setSwapScrub(session.scrub);
+        }
+
+        if (opts.attack == "NO_ATK" &&
+            (opts.repeats > 1 || opts.workload == "W1" || opts.workload == "W4" ||
+             opts.workload == "GEMV"))
+        {
+            runSustainedBenignInternal(opts, session, reports, result);
+            return result;
         }
 
         const unsigned bursts = (opts.workload == "DEC") ? 128u : 48u * 128u;
@@ -1521,7 +1855,24 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
         bool poison = false;
         bool partialEscape = false;
 
-        if (session.region.recoveryEnabled())
+        if (opts.scheme == "REACT_B0")
+        {
+            if (!reports.reports().empty())
+            {
+                result.recovery = "BASELINE_B0";
+                for (const auto& input : inputs)
+                {
+                    for (unsigned tile = 0; tile < tiles; ++tile)
+                        restoreSet.insert(std::make_pair(input.first, tile));
+                }
+                for (const KernelDesc& one : chain)
+                {
+                    for (unsigned tile = 0; tile < tiles; ++tile)
+                        replayTileSet.insert(std::make_pair(one.index, tile));
+                }
+            }
+        }
+        else if (session.region.recoveryEnabled())
         {
             for (const Phase1PublicReport& report : reports.reports())
             {
@@ -1607,6 +1958,17 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
                     runs.push_back(run);
                 }
             }
+            if (opts.scheme == "REACT_B0" && !replayTileSet.empty() && opts.workload == "DEC")
+            {
+                phase3GemvRowBias = 0;
+                for (int r = 0; r < 3; ++r)
+                {
+                    const size_t pendingBefore = session.feeder->pendingCount();
+                    session.kernel->executeGemv(&gemvWeight, &gemvInput, false);
+                    result.replayPimItems += session.feeder->pendingCount() - pendingBefore;
+                }
+                result.replayed = true;
+            }
             for (const phase2::Run& run : runs)
             {
                 const KernelDesc* kernel = nullptr;
@@ -1646,8 +2008,7 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
         result.cycles += result.scrubCycles;
         session.billMoves(result.cycles);
         session.billPara(result.cycles);
-        result.swapCycles = session.swapCycles;
-        result.paraCycles = session.paraCycles;
+        populateTelemetry(session, result);
         result.flips = session.model.cumulativeFlips() - flipsBefore;
         result.latent =
             countLatentFaults(*session.rank, session.region, trackedRows,
@@ -1729,7 +2090,21 @@ std::string resultToJson(const ClosedLoopOptions& opts, const ClosedLoopResult& 
          << ",\"scrub_writes\":" << result.scrubWrites
          << ",\"scrub_cycles\":" << result.scrubCycles
          << ",\"swap_cycles\":" << result.swapCycles
+         << ",\"swap_count\":" << result.swapCount
+         << ",\"swap_ab_acts\":" << result.swapAbActs
+         << ",\"swap_bank_acts\":" << result.swapBankActs
+         << ",\"swap_dq_bytes\":" << result.swapDqBytes
+         << ",\"swap_bank_grf_bytes\":" << result.swapBankGrfBytes
          << ",\"para_cycles\":" << result.paraCycles
+         << ",\"para_commands\":" << result.paraCommands
+         << ",\"para_sb_commands\":" << result.paraSbCommands
+         << ",\"para_ab_commands\":" << result.paraAbCommands
+         << ",\"total_bank_acts\":" << result.totalBankActs
+         << ",\"c_effective\":" << result.cEffective
+         << ",\"r0\":" << result.r0
+         << ",\"r1\":" << result.r1
+         << ",\"access_mode\":\"" << opts.accessMode << "\""
+         << ",\"repeats\":" << opts.repeats
          << ",\"restored_tiles\":" << result.restoredTiles
          << ",\"model_scrubs\":" << result.modelScrubs
          << ",\"compute_errors\":" << result.computeErrors
@@ -2002,6 +2377,51 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
         }
         EXPECT_TRUE(sawCorruptLogical);
     }
+
+    // 7. Bank-Local PIM-Swap vs 16-bank MC swap accounting, c_effective, and zero DQ traffic.
+    {
+        ClosedLoopOptions pimOpts = baseOpts;
+        pimOpts.scheme = "OURS";
+        pimOpts.swapMode = "pim";
+        pimOpts.scale = 1.0;
+        const double cPim = pimOpts.effectiveC();
+        EXPECT_GT(cPim, 2.0);
+
+        ClosedLoopOptions mcOpts = baseOpts;
+        mcOpts.scheme = "OURS";
+        mcOpts.swapMode = "mc";
+        mcOpts.scale = 1.0;
+        EXPECT_DOUBLE_EQ(2.0, mcOpts.effectiveC());
+
+        ClosedLoopSession pimSess(pimOpts.deviceIni, pimOpts.systemIni, pimOpts.outDir, pimOpts);
+        ClosedLoopSession mcSess(mcOpts.deviceIni, mcOpts.systemIni, mcOpts.outDir, mcOpts);
+        DRAMSim::Phase1Reports pimRep(pimSess.codec, 1, 16, "page", 32, 1, 256, true, true);
+        DRAMSim::Phase1Reports mcRep(mcSess.codec, 1, 16, "page", 32, 1, 256, true, true);
+        for (DRAMSim::Bank& b : pimSess.rank->banks)
+        {
+            b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &pimRep);
+            b.setSwapScrub(true);
+        }
+        for (DRAMSim::Bank& b : mcSess.rank->banks)
+        {
+            b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &mcRep);
+            b.setSwapScrub(true);
+        }
+        pimSess.region.forceSwap(&pimSess.model);
+        mcSess.region.forceSwap(&mcSess.model);
+        uint64_t pimCyc = 0;
+        uint64_t mcCyc = 0;
+        pimSess.billMoves(pimCyc);
+        mcSess.billMoves(mcCyc);
+        EXPECT_GT(pimSess.swapAbActs, 0ull);
+        EXPECT_GE(pimSess.swapBankActs, 144ull);
+        EXPECT_EQ(0ull, pimSess.swapDqBytes);
+        EXPECT_EQ(65536ull, pimSess.swapBankGrfBytes);
+        EXPECT_GT(mcSess.swapDqBytes, 0ull);
+        EXPECT_EQ(65536ull, mcSess.swapDqBytes);
+        EXPECT_EQ(0ull, mcSess.swapBankGrfBytes);
+        EXPECT_LT(pimCyc, mcCyc);
+    }
 }
 
 TEST(Phase3ClosedLoop, BasicClosedLoopSmoke)
@@ -2102,6 +2522,21 @@ TEST(Phase3ClosedLoop, BasicClosedLoopSmoke)
     EXPECT_GT(raceBadEpoch.ue, 0ull);
     EXPECT_FALSE(raceBadEpoch.bitExact);
 
+    // 4. Cycle-accurate Bank-Local PIM-Swap vs 16-bank MC check on 1/16 A1.
+    ClosedLoopOptions cmpOpts = base;
+    cmpOpts.attack = "A1";
+    cmpOpts.scheme = "OURS";
+    cmpOpts.swapMode = "mc";
+    const ClosedLoopResult mcRes = runClosedLoopInternal(cmpOpts);
+    cmpOpts.swapMode = "pim";
+    const ClosedLoopResult pimRes = runClosedLoopInternal(cmpOpts);
+    EXPECT_EQ(std::string("SUCCESS"), mcRes.status) << mcRes.error;
+    EXPECT_EQ(std::string("SUCCESS"), pimRes.status) << pimRes.error;
+    EXPECT_TRUE(mcRes.bitExact);
+    EXPECT_TRUE(pimRes.bitExact);
+    EXPECT_EQ(0ull, pimRes.swapDqBytes);
+    EXPECT_LT(pimRes.swapCycles, mcRes.swapCycles);
+
     std::ostringstream smoke;
     smoke << "{\"clean_none_exact\":" << (cleanNone.bitExact ? "true" : "false")
           << ",\"clean_ours_exact\":" << (cleanOurs.bitExact ? "true" : "false")
@@ -2113,6 +2548,9 @@ TEST(Phase3ClosedLoop, BasicClosedLoopSmoke)
           << ",\"epoch_race_ours_exact\":" << (raceOurs.bitExact ? "true" : "false")
           << ",\"epoch_race_bad_recovery\":\"" << raceBadEpoch.recovery << "\""
           << ",\"epoch_race_bad_exact\":" << (raceBadEpoch.bitExact ? "true" : "false")
+          << ",\"mc_a1_swap_cycles\":" << mcRes.swapCycles
+          << ",\"pim_a1_swap_cycles\":" << pimRes.swapCycles
+          << ",\"pim_a1_swap_dq_bytes\":" << pimRes.swapDqBytes
           << "}\n";
     writeTextFile(base.outDir + "/closed_loop_smoke.json", smoke.str());
 }

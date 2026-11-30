@@ -14,7 +14,8 @@ bool isPimBroadcastTag(const std::string& tag)
 {
     return tag == "BANK_TO_GRF_" || tag == "ADD" || tag == "GRF_TO_BANK" ||
            tag == "FILL&ReLU" || tag == "GRF_A_TO_EVEN_BANK" || tag == "GRF_B_TO_ODD_BANK" ||
-           tag == "MAC_" || tag == "GRF_B_TO_BANK_" || tag == "RESET_GRF_B";
+           tag == "MAC_" || tag == "GRF_B_TO_BANK_" || tag == "RESET_GRF_B" ||
+           tag == "PIM_SWAP_RD" || tag == "PIM_SWAP_WB_A" || tag == "PIM_SWAP_WB_B";
 }
 }  // namespace
 
