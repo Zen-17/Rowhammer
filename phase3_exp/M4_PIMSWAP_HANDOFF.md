@@ -87,10 +87,13 @@ bash phase3_exp/scripts/build_phase3.sh
 # 2. Fast smoke verification (10 unit tests + smoke + MC/PIM/x32/REG_REF checks)
 python3 phase3_exp/scripts/run_m4_pimswap.py smoke
 
-# 3. Full M4 campaign inside tmux (adjust M4_WORKERS to core count, e.g. 64 or 96)
+# 3. Full M4 campaign inside tmux
+# M4_WORKERS defaults to cgroup CPU quota - 8 (e.g. 40 on a 48-core quota host);
+# lower it further (e.g. M4_WORKERS=36) if host load average is already elevated.
 tmux new -s m4_campaign
-M4_WORKERS=64 python3 -u phase3_exp/scripts/run_m4_pimswap.py all |& tee phase3_exp/runs/M4_pimswap/campaign.log
+M4_WORKERS=40 python3 -u phase3_exp/scripts/run_m4_pimswap.py all |& tee phase3_exp/runs/M4_pimswap/campaign.log
 ```
+After `all` completes, always audit every generated `*_summary.csv` to verify `n_failed == 0` (since `run_pool` logs non-`SUCCESS` cells without halting the batch).
 
 Module-by-module execution (all idempotent/resumable via cached `result.json` matching config keys):
 - `benign` (592 runs: `benign_14k` `N=5` + `benign_scale` `N=3` + `benign_hbm3_x32` `N=5`)

@@ -44,7 +44,31 @@ HC_FIRST_MIN = 14531.0
 PARA_P_14K = 0.01171875
 SCALE_SUB1K = 1.0 / 16.0
 QUICK = os.environ.get("M4_QUICK", "0") == "1"
-WORKERS = int(os.environ.get("M4_WORKERS", str(min(96, max(4, (os.cpu_count() or 8) - 8)))))
+
+
+def _default_workers() -> int:
+    host_cpus = os.cpu_count() or 8
+    quota_cpus = host_cpus
+    v1_quota = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+    v1_period = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+    v2_max = Path("/sys/fs/cgroup/cpu.max")
+    try:
+        if v1_quota.is_file() and v1_period.is_file():
+            q = int(v1_quota.read_text().strip())
+            p = int(v1_period.read_text().strip())
+            if q > 0 and p > 0:
+                quota_cpus = max(1, q // p)
+        elif v2_max.is_file():
+            parts = v2_max.read_text().strip().split()
+            if len(parts) == 2 and parts[0] != "max" and int(parts[1]) > 0:
+                quota_cpus = max(1, int(parts[0]) // int(parts[1]))
+    except (OSError, ValueError):
+        pass
+    eff_cpus = min(host_cpus, quota_cpus)
+    return min(96, max(4, eff_cpus - 8))
+
+
+WORKERS = int(os.environ.get("M4_WORKERS", str(_default_workers())))
 
 # [LIT] HBM2 / Aquabolt-XL unit energy parameters (O'Connor MICRO'17; Lee ISCA'21)
 E_ACT_PRE_NJ = 1.30
@@ -732,7 +756,17 @@ def run_smoke() -> None:
     ]
     smoke_dir = RUNS / "smoke"
     smoke_dir.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(cmd, cwd=str(smoke_dir))
+    env = os.environ.copy()
+    anaconda_lib = Path("/opt/data/data/anaconda3/lib")
+    if anaconda_lib.is_dir():
+        existing_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{anaconda_lib}:{existing_ld}" if existing_ld else str(anaconda_lib)
+    env.update({
+        "PHASE3_DEVICE_INI": str(DEVICE_HBM2),
+        "PHASE3_SYSTEM_INI": str(SYSTEM),
+        "PHASE3_OUT": str(smoke_dir),
+    })
+    completed = subprocess.run(cmd, cwd=str(smoke_dir), env=env)
     if completed.returncode != 0:
         raise SystemExit(f"Unit/Smoke gtest failed with code {completed.returncode}")
 

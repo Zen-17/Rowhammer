@@ -114,6 +114,7 @@ std::string resolveConfigPath(const std::string& explicitPath,
 std::string resolveDeviceIni(const std::string& explicitPath)
 {
     static const std::vector<std::string> kFallbacks = {
+        "../../../../pim-phase1/simulator/ini/HBM2_samsung_2M_16B_x64.ini",
         "../../pim-phase1/simulator/ini/HBM2_samsung_2M_16B_x64.ini",
         "../pim-phase1/simulator/ini/HBM2_samsung_2M_16B_x64.ini",
         "pim-phase1/simulator/ini/HBM2_samsung_2M_16B_x64.ini",
@@ -124,6 +125,7 @@ std::string resolveDeviceIni(const std::string& explicitPath)
 std::string resolveSystemIni(const std::string& explicitPath)
 {
     static const std::vector<std::string> kFallbacks = {
+        "../../../../phase3_exp/configs/system_1ch_quiet.ini",
         "../../configs/system_1ch_quiet.ini",
         "configs/system_1ch_quiet.ini",
         "phase3_exp/configs/system_1ch_quiet.ini",
@@ -2400,18 +2402,19 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
         EXPECT_TRUE(nonLinear);
     }
 
-    // Boot one session to initialize DRAMSim Configuration for Rank/Bank/ActivationObserver.
-    ClosedLoopOptions baseOpts;
-    baseOpts.deviceIni = resolveDeviceIni("");
-    baseOpts.systemIni = resolveSystemIni("");
+    // Prepare base options; keep each ClosedLoopSession scoped inside its own sub-test
+    // so global phase3Bridge hooks do not leak into isolated Bank unit tests.
+    ClosedLoopOptions baseOpts = parseClosedLoopOptions();
+    baseOpts.deviceIni = resolveDeviceIni(baseOpts.deviceIni);
+    baseOpts.systemIni = resolveSystemIni(baseOpts.systemIni);
     baseOpts.outDir = ".";
     baseOpts.workload = "DEC";
     baseOpts.scheme = "OURS";
     baseOpts.attack = "NO_ATK";
-    ClosedLoopSession session(baseOpts.deviceIni, baseOpts.systemIni, baseOpts.outDir, baseOpts);
 
     // 3. ActivationObserver triggers noteRefreshWindow after 8,192 REFs; noteCe resets quiet.
     {
+        ClosedLoopSession session(baseOpts.deviceIni, baseOpts.systemIni, baseOpts.outDir, baseOpts);
         RegionMap reg;
         reg.configure("OURS", 1.1, 2.0, 1.0);
         reg.noteCe(0, 0);
@@ -2446,7 +2449,8 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
 
     // 4. HBM3_STYLE onDieEccMode masks 1-bit CEs while surfacing 2-bit UEs.
     {
-        DRAMSim::Phase1Reports onDieReports(session.codec, 1, 16, "page", 1, 1, 64, true, true);
+        const DRAMSim::Phase1Address codec = DRAMSim::Phase1Address::fromConfiguration();
+        DRAMSim::Phase1Reports onDieReports(codec, 1, 16, "page", 1, 1, 64, true, true);
         onDieReports.setOnDieEccMode(true);
         EXPECT_TRUE(onDieReports.onDieEccMode());
 
@@ -2553,46 +2557,50 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
 
     // 7. Bank-Local PIM-Swap vs 16-bank MC swap accounting, c_effective, and zero DQ traffic.
     {
-        ClosedLoopOptions pimOpts = baseOpts;
-        pimOpts.scheme = "OURS";
-        pimOpts.swapMode = "pim";
-        pimOpts.scale = 1.0;
-        const double cPim = pimOpts.effectiveC();
-        EXPECT_GT(cPim, 2.0);
-
-        ClosedLoopOptions mcOpts = baseOpts;
-        mcOpts.scheme = "OURS";
-        mcOpts.swapMode = "mc";
-        mcOpts.scale = 1.0;
-        EXPECT_DOUBLE_EQ(2.0, mcOpts.effectiveC());
-
-        ClosedLoopSession pimSess(pimOpts.deviceIni, pimOpts.systemIni, pimOpts.outDir, pimOpts);
-        ClosedLoopSession mcSess(mcOpts.deviceIni, mcOpts.systemIni, mcOpts.outDir, mcOpts);
-        DRAMSim::Phase1Reports pimRep(pimSess.codec, 1, 16, "page", 32, 1, 256, true, true);
-        DRAMSim::Phase1Reports mcRep(mcSess.codec, 1, 16, "page", 32, 1, 256, true, true);
-        for (DRAMSim::Bank& b : pimSess.rank->banks)
-        {
-            b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &pimRep);
-            b.setSwapScrub(true);
-        }
-        for (DRAMSim::Bank& b : mcSess.rank->banks)
-        {
-            b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &mcRep);
-            b.setSwapScrub(true);
-        }
-        pimSess.region.forceSwap(&pimSess.model);
-        mcSess.region.forceSwap(&mcSess.model);
         uint64_t pimCyc = 0;
         uint64_t mcCyc = 0;
-        pimSess.billMoves(pimCyc);
-        mcSess.billMoves(mcCyc);
-        EXPECT_GT(pimSess.swapAbActs, 0ull);
-        EXPECT_GE(pimSess.swapBankActs, 144ull);
-        EXPECT_EQ(0ull, pimSess.swapDqBytes);
-        EXPECT_EQ(65536ull, pimSess.swapBankGrfBytes);
-        EXPECT_GT(mcSess.swapDqBytes, 0ull);
-        EXPECT_EQ(65536ull, mcSess.swapDqBytes);
-        EXPECT_EQ(0ull, mcSess.swapBankGrfBytes);
+        {
+            ClosedLoopOptions pimOpts = baseOpts;
+            pimOpts.scheme = "OURS";
+            pimOpts.swapMode = "pim";
+            pimOpts.scale = 1.0;
+            const double cPim = pimOpts.effectiveC();
+            EXPECT_GT(cPim, 2.0);
+
+            ClosedLoopSession pimSess(pimOpts.deviceIni, pimOpts.systemIni, pimOpts.outDir, pimOpts);
+            DRAMSim::Phase1Reports pimRep(pimSess.codec, 1, 16, "page", 32, 1, 256, true, true);
+            for (DRAMSim::Bank& b : pimSess.rank->banks)
+            {
+                b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &pimRep);
+                b.setSwapScrub(true);
+            }
+            pimSess.region.forceSwap(&pimSess.model);
+            pimSess.billMoves(pimCyc);
+            EXPECT_GT(pimSess.swapAbActs, 0ull);
+            EXPECT_GE(pimSess.swapBankActs, 144ull);
+            EXPECT_EQ(0ull, pimSess.swapDqBytes);
+            EXPECT_EQ(65536ull, pimSess.swapBankGrfBytes);
+        }
+        {
+            ClosedLoopOptions mcOpts = baseOpts;
+            mcOpts.scheme = "OURS";
+            mcOpts.swapMode = "mc";
+            mcOpts.scale = 1.0;
+            EXPECT_DOUBLE_EQ(2.0, mcOpts.effectiveC());
+
+            ClosedLoopSession mcSess(mcOpts.deviceIni, mcOpts.systemIni, mcOpts.outDir, mcOpts);
+            DRAMSim::Phase1Reports mcRep(mcSess.codec, 1, 16, "page", 32, 1, 256, true, true);
+            for (DRAMSim::Bank& b : mcSess.rank->banks)
+            {
+                b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &mcRep);
+                b.setSwapScrub(true);
+            }
+            mcSess.region.forceSwap(&mcSess.model);
+            mcSess.billMoves(mcCyc);
+            EXPECT_GT(mcSess.swapDqBytes, 0ull);
+            EXPECT_EQ(65536ull, mcSess.swapDqBytes);
+            EXPECT_EQ(0ull, mcSess.swapBankGrfBytes);
+        }
         EXPECT_LT(pimCyc, mcCyc);
     }
 
@@ -2635,12 +2643,8 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
 
     // 9. HBM3_ECS alerts on threshold and HBM3_ONDIE_SEC silently miscorrects 2-bit errors.
     {
-        ClosedLoopOptions ecsOpts = baseOpts;
-        ecsOpts.scheme = "OURS";
-        ecsOpts.eccMode = "HBM3_ECS";
-        ecsOpts.ecsThreshold = 2u;
-        ClosedLoopSession ecsSess(ecsOpts.deviceIni, ecsOpts.systemIni, ecsOpts.outDir, ecsOpts);
-        DRAMSim::Phase1Reports ecsRep(ecsSess.codec, 1, 16, "page", 0, 1, 256, true, true);
+        const DRAMSim::Phase1Address ecsCodec = DRAMSim::Phase1Address::fromConfiguration();
+        DRAMSim::Phase1Reports ecsRep(ecsCodec, 1, 16, "page", 0, 1, 256, true, true);
         ecsRep.setEccReportMode(DRAMSim::Phase1EccReportMode::HBM3_ECS, 2u);
 
         DRAMSim::Bank bank(std::cout);
