@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="440" viewBox="0 0 1050 440" style="display:block;background:#FFFFFF;">
+<defs>
+<marker id="mk_0_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#475569"/></marker>
+<marker id="mk_1_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#0072B2"/></marker>
+<marker id="mk_2_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#15803D"/></marker>
+<marker id="mk_3_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#0284C7"/></marker>
+<marker id="mk_4_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#009E73"/></marker>
+<marker id="mk_5_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#0369A1"/></marker>
+<marker id="mk_6_e" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 1 1.5 L 10 5 L 1 8.5 z" fill="#B45309"/></marker>
+</defs>
+<rect x="14.00" y="140.00" width="120.00" height="72.00" rx="12.00" ry="12.00" fill="#F8FAFC" stroke="#475569" stroke-width="1.4" opacity="1.00"/>
+<text x="74.00" y="166.12" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.5px"><tspan font-weight="700" font-style="normal" fill="#1E293B">Host / PIM</tspan></text>
+<text x="74.00" y="178.28" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.5px"><tspan font-weight="700" font-style="normal" fill="#1E293B">Memory Accesses</tspan></text>
+<text x="74.00" y="190.44" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.5px"><tspan font-weight="400" font-style="normal" fill="#1E293B">D(v±1) in 32 ms REFW</tspan></text>
+<polygon points="232.00,128.00 298.00,176.00 232.00,224.00 166.00,176.00" fill="#F0F6FC" stroke="#0072B2" stroke-width="1.5" opacity="1.00"/>
+<text x="232.00" y="166.22" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.4px"><tspan font-weight="700" font-style="normal" fill="#005A8D">MG Alarm?</tspan></text>
+<text x="232.00" y="178.26" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.4px"><tspan font-weight="400" font-style="normal" fill="#005A8D">f &gt; 1/16</tspan></text>
+<text x="232.00" y="190.29" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.4px"><tspan font-weight="400" font-style="normal" fill="#005A8D">(E=1024)</tspan></text>
+<rect x="344.00" y="20.00" width="320.00" height="62.00" rx="10.00" ry="10.00" fill="#F0F6FC" stroke="#0072B2" stroke-width="1.3" opacity="1.00"/>
+<text x="504.00" y="41.33" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.3px"><tspan font-weight="700" font-style="normal" fill="#1E293B">Path A: Fast Rotation L1 (r1 = 103)</tspan></text>
+<text x="504.00" y="53.23" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.3px"><tspan font-weight="400" font-style="normal" fill="#1E293B">4-BG Parallel Swap + Inline SECDED Scrub </tspan><tspan font-weight="700" font-style="normal" fill="#1E293B">[C3]</tspan></text>
+<text x="504.00" y="65.14" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.3px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Return L1 → L0 after quiet REFWs</tspan></text>
+<rect x="344.00" y="142.00" width="180.00" height="68.00" rx="10.00" ry="10.00" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.3" opacity="1.00"/>
+<text x="434.00" y="166.33" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.3px"><tspan font-weight="700" font-style="normal" fill="#1E293B">Slow Rotation L0 (r0 = 1,395)</tspan></text>
+<text x="434.00" y="178.23" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.3px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Relaxed Margin g=1.1 </tspan><tspan font-weight="700" font-style="normal" fill="#1E293B">[C1]</tspan></text>
+<text x="434.00" y="190.14" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.3px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Bounded flips permitted on A3 / VRD</tspan></text>
+<polygon points="624.00,126.00 692.00,176.00 624.00,226.00 556.00,176.00" fill="#FFF7ED" stroke="#D55E00" stroke-width="1.5" opacity="1.00"/>
+<text x="624.00" y="166.43" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="700" font-style="normal" fill="#9A3412">SECDED Read</tspan></text>
+<text x="624.00" y="178.21" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="700" font-style="normal" fill="#9A3412">Outcome?</tspan></text>
+<text x="624.00" y="189.98" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="400" font-style="normal" fill="#9A3412">(Flip Absorbed)</tspan></text>
+<rect x="728.00" y="146.00" width="166.00" height="60.00" rx="10.00" ry="10.00" fill="#ECFEFF" stroke="#0284C7" stroke-width="1.3" opacity="1.00"/>
+<text x="811.00" y="166.64" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.0px"><tspan font-weight="700" font-style="normal" fill="#1E293B">Path B: Inline CE &amp; Backstop</tspan></text>
+<text x="811.00" y="178.16" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.0px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Read-path 1-bit fix; </tspan><tspan font-weight="700" font-style="normal" fill="#1E293B">[C2]</tspan><tspan font-weight="400" font-style="normal" fill="#1E293B"> L0→L1;</tspan></text>
+<text x="811.00" y="189.68" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.0px"><tspan font-weight="700" font-style="normal" fill="#1E293B">[C3]</tspan><tspan font-weight="400" font-style="normal" fill="#1E293B"> Scrub (Repeat → L2 Spare)</tspan></text>
+<rect x="728.00" y="222.00" width="166.00" height="60.00" rx="10.00" ry="10.00" fill="#F2FBF7" stroke="#009E73" stroke-width="1.3" opacity="1.00"/>
+<text x="811.00" y="242.64" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.0px"><tspan font-weight="700" font-style="normal" fill="#1E293B">Path C: Version-Gated Replay</tspan></text>
+<text x="811.00" y="254.16" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.0px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Async Report Freezes Gate (HELD);</tspan></text>
+<text x="811.00" y="265.68" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.0px"><tspan font-weight="700" font-style="normal" fill="#1E293B">[C4]</tspan><tspan font-weight="400" font-style="normal" fill="#1E293B"> epoch + Policy B2 UE Replay</tspan></text>
+<rect x="916.00" y="25.00" width="120.00" height="52.00" rx="26.00" ry="26.00" fill="#DCFCE7" stroke="#15803D" stroke-width="1.4" opacity="1.00"/>
+<text x="976.00" y="47.32" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="700" font-style="normal" fill="#14532D">O1: No Flip</tspan></text>
+<text x="976.00" y="59.10" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="400" font-style="normal" fill="#14532D">0/1200 O6 (A1/A4)</tspan></text>
+<rect x="916.00" y="88.00" width="120.00" height="46.00" rx="23.00" ry="23.00" fill="#DCFCE7" stroke="#15803D" stroke-width="1.4" opacity="1.00"/>
+<text x="976.00" y="107.32" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="700" font-style="normal" fill="#14532D">O1: Clean Read</tspan></text>
+<text x="976.00" y="119.10" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="400" font-style="normal" fill="#14532D">0.00–0.10% v1</tspan></text>
+<rect x="916.00" y="150.00" width="120.00" height="52.00" rx="26.00" ry="26.00" fill="#E0F2FE" stroke="#0369A1" stroke-width="1.4" opacity="1.00"/>
+<text x="976.00" y="172.32" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="700" font-style="normal" fill="#0C4A6E">O2: Zero Replay</tspan></text>
+<text x="976.00" y="184.10" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="400" font-style="normal" fill="#0C4A6E">Bit-Exact, Lat.=0</tspan></text>
+<rect x="916.00" y="226.00" width="120.00" height="52.00" rx="26.00" ry="26.00" fill="#FEF3C7" stroke="#B45309" stroke-width="1.4" opacity="1.00"/>
+<text x="976.00" y="248.32" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="700" font-style="normal" fill="#78350F">O3: Selective B2</tspan></text>
+<text x="976.00" y="260.10" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="9.2px"><tspan font-weight="400" font-style="normal" fill="#78350F">Bit-Exact Output</tspan></text>
+<rect x="14.00" y="308.00" width="1022.00" height="114.00" rx="8.00" ry="8.00" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.4" opacity="1.00" stroke-dasharray="5,4"/>
+<text x="525.00" y="325.00" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="10.0px"><tspan font-weight="700" font-style="normal" fill="#991B1B">Blocked Escape Paths → Zero Output Escape (O6 = 0) &amp; Zero Persistent Latent Impact (Verified Across 9,802 Runs + E6 Ablations)</tspan></text>
+<rect x="26.00" y="344.00" width="236.00" height="64.00" rx="12.00" ry="12.00" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.1" opacity="1.00"/>
+<text x="144.00" y="366.74" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="700" font-style="normal" fill="#1E293B">[C1] Margin Relax g=1.1</tspan></text>
+<text x="144.00" y="378.14" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Permits rare O2/O3, saves −27% L1 swaps</tspan></text>
+<text x="144.00" y="389.53" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#991B1B">Without [C1] (−G1.5): +16.8% A1 cyc</tspan></text>
+<rect x="278.00" y="344.00" width="236.00" height="64.00" rx="12.00" ry="12.00" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.1" opacity="1.00"/>
+<text x="396.00" y="366.74" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="700" font-style="normal" fill="#1E293B">[C2] Read-Path CE Trigger</tspan></text>
+<text x="396.00" y="378.14" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Caps sub-threshold A3 flip accumulation</tspan></text>
+<text x="396.00" y="389.53" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#991B1B">Without [C2] (−CE): 2× A3 flips (0.35→0.70)</tspan></text>
+<rect x="530.00" y="344.00" width="240.00" height="64.00" rx="12.00" ry="12.00" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.1" opacity="1.00"/>
+<text x="650.00" y="366.74" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="700" font-style="normal" fill="#1E293B">[C3] Inline Scrub-on-Move</tspan></text>
+<text x="650.00" y="378.14" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Blocks 1b → ≥3b SECDED silent escape</tspan></text>
+<text x="650.00" y="389.53" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#991B1B">Without [C3] (−SCRUB): 0.35 latent/run</tspan></text>
+<rect x="786.00" y="344.00" width="238.00" height="64.00" rx="12.00" ry="12.00" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.1" opacity="1.00"/>
+<text x="905.00" y="366.74" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="700" font-style="normal" fill="#1E293B">[C4] mapping_epoch Sync</tspan></text>
+<text x="905.00" y="378.14" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#1E293B">Blocks stale-row mis-recovery in B2</tspan></text>
+<text x="905.00" y="389.53" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.9px"><tspan font-weight="400" font-style="normal" fill="#991B1B">Without [C4] (−EPOCH): 2/2 UE → O6 escape</tspan></text>
+<path d="M 134.00 176.00 L 166.00 176.00" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_0_e)"/>
+<path d="M 232.00 128.00 L 232.00 51.00 L 344.00 51.00" fill="none" stroke="#0072B2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_1_e)"/>
+<rect x="210.79" y="43.62" width="77.42" height="14.75" rx="3" ry="3" fill="#FFFFFF" opacity="0.94"/>
+<text x="249.50" y="53.06" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.6px"><tspan font-weight="700" font-style="normal" fill="#005A8D">Yes (A1/A2/A4)</tspan></text>
+<path d="M 664.00 51.00 L 916.00 51.00" fill="none" stroke="#15803D" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_2_e)"/>
+<path d="M 298.00 176.00 L 344.00 176.00" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_0_e)"/>
+<rect x="311.18" y="168.62" width="19.63" height="14.75" rx="3" ry="3" fill="#FFFFFF" opacity="0.94"/>
+<text x="321.00" y="178.06" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.6px"><tspan font-weight="400" font-style="normal" fill="#334155">No</tspan></text>
+<path d="M 524.00 176.00 L 556.00 176.00" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_0_e)"/>
+<path d="M 624.00 126.00 L 624.00 111.00 L 916.00 111.00" fill="none" stroke="#15803D" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_2_e)"/>
+<rect x="714.90" y="103.69" width="33.80" height="14.62" rx="3" ry="3" fill="#FFFFFF" opacity="0.94"/>
+<text x="731.80" y="113.04" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.5px"><tspan font-weight="700" font-style="normal" fill="#15803D">0-bit</tspan></text>
+<path d="M 692.00 176.00 L 728.00 176.00" fill="none" stroke="#0284C7" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_3_e)"/>
+<rect x="686.18" y="168.75" width="47.63" height="14.50" rx="3" ry="3" fill="#FFFFFF" opacity="0.94"/>
+<text x="710.00" y="178.02" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.4px"><tspan font-weight="700" font-style="normal" fill="#0369A1">1-bit CE</tspan></text>
+<path d="M 624.00 226.00 L 624.00 252.00 L 728.00 252.00" fill="none" stroke="#009E73" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_4_e)"/>
+<rect x="639.18" y="244.75" width="47.63" height="14.50" rx="3" ry="3" fill="#FFFFFF" opacity="0.94"/>
+<text x="663.00" y="254.02" text-anchor="middle" font-family="'DejaVu Serif', Georgia, 'Times New Roman', serif" font-size="8.4px"><tspan font-weight="700" font-style="normal" fill="#047857">2-bit UE</tspan></text>
+<path d="M 894.00 176.00 L 916.00 176.00" fill="none" stroke="#0369A1" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_5_e)"/>
+<path d="M 894.00 252.00 L 916.00 252.00" fill="none" stroke="#B45309" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#mk_6_e)"/>
+</svg>

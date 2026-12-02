@@ -37,7 +37,7 @@ HORIZON = REFRESH_ACTS
 
 
 def _trial(trial: int, *, n: int, r: int, attack: str, scheme: str, r1: int,
-           allow_early: bool = True, allow_fast: bool = True) -> dict:
+           allow_early: bool = True, allow_fast: bool = True, swap_acts: int = 2) -> dict:
     streams = named_streams(mc_seed(trial))
     for name in STREAMS:
         streams[name].random()
@@ -48,7 +48,7 @@ def _trial(trial: int, *, n: int, r: int, attack: str, scheme: str, r1: int,
     streams["para"].random()
     thresh1 = 2.0 * float(alpha[victim]) * float(hc[victim])
     thresh3 = M3 * thresh1
-    bound = n * r + 2 * (n - 1)
+    bound = n * r + swap_acts * (n - 1)
     peak = 0.0
     swaps = 0
     if scheme != "NONE" and allow_early and bound < 2.0 * HC_MIN and HORIZON >= 2.0 * HC_MIN:
@@ -82,7 +82,7 @@ def _trial(trial: int, *, n: int, r: int, attack: str, scheme: str, r1: int,
         nonlocal disturbance, ptr, flip_at, swaps, peak
         swaps += 1
         if abs(ptr - victim) == 1:
-            disturbance += 2.0
+            disturbance += float(swap_acts)
             peak = max(peak, disturbance)
             if flip_at is None and disturbance >= thresh1:
                 flip_at = acts
@@ -121,12 +121,12 @@ def _trial(trial: int, *, n: int, r: int, attack: str, scheme: str, r1: int,
         if flip_at is not None:
             break
         if (allow_fast and scheme != "NONE" and disturbance == 0.0
-                and n * current_r + 2 * (n - 1) < thresh1
-                and n * current_r + 2 * (n - 1) < thresh3):
+                and n * current_r + swap_acts * (n - 1) < thresh1
+                and n * current_r + swap_acts * (n - 1) < thresh3):
             remaining = HORIZON - acts
             return {
                 "class": "RIGHT_CENSORED", "reason": "EPOCH_BOUND",
-                "flip_at": None, "ratio": max(peak, n * current_r + 2 * (n - 1)) / thresh1,
+                "flip_at": None, "ratio": max(peak, n * current_r + swap_acts * (n - 1)) / thresh1,
                 "ratio_kind": "EPOCH_UPPER",
                 "swaps": swaps + remaining // current_r, "escalated": escalated,
             }
@@ -157,14 +157,21 @@ def _percentile(values: list, p: float) -> float:
 
 
 def summarize(spec: tuple) -> dict:
-    n, c, g, attack, scheme, trials, commit = spec
+    if len(spec) == 7:
+        n, c, g, attack, scheme, trials, commit = spec
+        swap_acts, allow_early, allow_fast = 2, True, True
+        include_meta = False
+    else:
+        n, c, g, attack, scheme, trials, commit, swap_acts, allow_early, allow_fast = spec
+        include_meta = True
     if scheme == "NONE":
         r0, r1, start = 0, 0, 0
     else:
         r0, r1 = rates(HC_MIN, g, c, n)
         start = r1 if scheme == "FIX" else r0
     rows = [
-        _trial(i, n=n, r=start if scheme != "NONE" else 1, attack=attack, scheme=scheme, r1=max(r1, 1))
+        _trial(i, n=n, r=start if scheme != "NONE" else 1, attack=attack, scheme=scheme,
+               r1=max(r1, 1), allow_early=allow_early, allow_fast=allow_fast, swap_acts=swap_acts)
         for i in range(trials)
     ]
     flips = [row for row in rows if row["class"] == "FLIP"]
@@ -174,7 +181,7 @@ def summarize(spec: tuple) -> dict:
     ratios = [row["ratio"] for row in rows]
     kinds = {row["ratio_kind"] for row in rows}
     observed = [row["flip_at"] for row in flips]
-    return {
+    out = {
         "git_commit": commit, "seed": mc_seed(0), "n": n, "c": c if scheme != "NONE" else "",
         "g": g if scheme != "NONE" else "", "attack": attack, "scheme": scheme,
         "f_th": F_TH, "E_det": E_DET, "r0": r0, "r1": r1, "trials": trials,
@@ -190,6 +197,10 @@ def summarize(spec: tuple) -> dict:
         "censor_reason": rows[0]["reason"] if censored == trials else "MIXED" if censored else "NONE",
         "status": "SUCCESS",
     }
+    if include_meta:
+        out["swap_acts"] = swap_acts
+        out["faithful_mode"] = (not allow_early and not allow_fast)
+    return out
 
 
 def write_security(path: Path, commit: str, trials: int = 200, workers: int = 8) -> list:
@@ -198,6 +209,33 @@ def write_security(path: Path, commit: str, trials: int = 200, workers: int = 8)
         specs.append((n, c, g, attack, scheme, trials, commit))
     for n, attack in product((16, 64, 256, 16384), ATTACKS):
         specs.append((n, 0.0, 0.0, attack, "NONE", trials, commit))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        rows = list(pool.map(summarize, specs, chunksize=2))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = list(rows[0].keys())
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
+
+
+def write_faithful_security(path: Path, commit: str, trials: int = 200, swap_acts: int = 8,
+                            workers: int = 16, ns: tuple | None = None, cs: tuple | None = None,
+                            gs: tuple | None = None, attacks: tuple | None = None,
+                            schemes: tuple | None = None) -> list:
+    """Run full-horizon faithful Monte Carlo (no early-return or fast-path shortcuts)."""
+    use_ns = ns or NS
+    use_cs = cs or CS
+    use_gs = gs or GS
+    use_attacks = attacks or ATTACKS
+    use_schemes = schemes or SCHEMES
+    specs = []
+    for n, c, g, attack, scheme in product(use_ns, use_cs, use_gs, use_attacks, use_schemes):
+        specs.append((n, c, g, attack, scheme, trials, commit, swap_acts, False, False))
+    none_ns = tuple(n for n in (16, 64, 256, 16384) if n in use_ns) or (use_ns[0],)
+    for n, attack in product(none_ns, use_attacks):
+        specs.append((n, 0.0, 0.0, attack, "NONE", trials, commit, swap_acts, False, False))
     with ProcessPoolExecutor(max_workers=workers) as pool:
         rows = list(pool.map(summarize, specs, chunksize=2))
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -75,6 +75,9 @@ class Bank
     uint64_t phase1ScrubWrites() const { return phase1ScrubWrites_; }
     void setSwapScrub(bool enabled) { swapScrub_ = enabled; }
     bool swapScrub() const { return swapScrub_; }
+    void setOnDieSecMode(bool enabled) { onDieSecMode_ = enabled; }
+    bool onDieSecMode() const { return onDieSecMode_; }
+    uint64_t onDieSecMiscorrects() const { return onDieSecMiscorrects_; }
     void injectRawDataBit(unsigned row, unsigned burstColumn, unsigned bitInBurst);
     void injectRawParityBit(unsigned row, unsigned burstColumn, unsigned codeword, unsigned bit);
     uint64_t dataAccessCount() const { return dataAccessCount_; }
@@ -158,7 +161,9 @@ class Bank
     Phase1Storage phase1Storage_;
     bool phase1Scrub_ = false;
     bool swapScrub_ = false;
+    bool onDieSecMode_ = false;
     uint64_t phase1ScrubWrites_ = 0;
+    uint64_t onDieSecMiscorrects_ = 0;
     uint64_t dataAccessCount_ = 0;
 };
 }  // namespace DRAMSim

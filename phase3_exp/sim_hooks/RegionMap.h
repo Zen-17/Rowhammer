@@ -33,6 +33,10 @@ class RegionMap
     }
     void setMarginG(double g, double c, double scale);
     void setGeometry(unsigned regionRows, unsigned misraK);
+    void setBoundaryCoupling(bool enabled) { boundaryCoupling_ = enabled; }
+    bool boundaryCoupling() const { return boundaryCoupling_; }
+    void setMappingMode(const std::string& mode);
+    const std::string& mappingMode() const { return mappingMode_; }
     unsigned regionRows() const { return regionRows_; }
     unsigned misraK() const { return misraK_; }
 
@@ -41,10 +45,13 @@ class RegionMap
     unsigned level(unsigned region) const;
     uint64_t epoch(unsigned region) const;
     uint64_t swapCount() const { return swaps_; }
+    uint64_t regRefCount() const { return regRefCount_; }
+    std::vector<unsigned> takePendingRegRefRows();
     unsigned period(unsigned region) const;
     unsigned r0() const { return r0_; }
     unsigned r1() const { return r1_; }
     bool sawL2() const { return sawL2_; }
+    bool l2Exhausted() const { return l2Exhausted_; }
     bool ceFeedback() const { return ceFeedback_; }
     bool scrubEnabled() const { return scrubOn_; }
     bool epochCorrupt() const { return epochCorrupt_; }
@@ -106,20 +113,27 @@ class RegionMap
 
     unsigned regionOf(unsigned row) const { return row / regionRows_; }
     unsigned offsetOf(unsigned row) const { return row % regionRows_; }
+    unsigned toU(unsigned offset) const;
+    unsigned fromU(unsigned u) const;
     unsigned keyed(const Region& region, unsigned offset) const;
     void swapOnce(unsigned region, ReadDisturbanceModel* model);
+    void regRefreshOnce(unsigned region, ReadDisturbanceModel* model);
     void observe(unsigned bank, unsigned row);
     void settleWindows();
     uint64_t nextRandom();
 
     std::string scheme_ = "FIX";
+    std::string mappingMode_ = "xor";
     unsigned regionRows_ = kRegion;
+    unsigned regionBits_ = 6;
+    unsigned rotShift_ = 3;
     unsigned misraK_ = 15;
     unsigned r0_ = 1;
     unsigned r1_ = 1;
     unsigned detect_ = 1024;
     unsigned alarmAt_ = 64;
     uint64_t swaps_ = 0;
+    uint64_t regRefCount_ = 0;
     uint64_t commands_ = 0;
     uint64_t paraCommands_ = 0;
     uint64_t paraSbCommands_ = 0;
@@ -131,14 +145,17 @@ class RegionMap
     double lastScale_ = 1.0;
     bool defer_ = false;
     bool sawL2_ = false;
+    bool l2Exhausted_ = false;
     bool ceFeedback_ = false;
     bool scrubOn_ = true;
     bool epochCheck_ = true;
     bool epochCorrupt_ = false;
     bool detector_ = false;
+    bool boundaryCoupling_ = false;
     bool allowCeFastPeriod_ = false;
     bool prngKeys_ = false;
     bool recovery_ = false;
+    std::vector<unsigned> regRefRows_;
     std::vector<unsigned char> swapped_;
     std::vector<int> spareOfLogical_;
     std::vector<int> logicalOfSpare_;

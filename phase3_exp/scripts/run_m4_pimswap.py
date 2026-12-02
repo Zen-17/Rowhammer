@@ -5,11 +5,14 @@ Writes exclusively under phase3_exp/runs/M4_pimswap/ and phase3_exp/results/m4_p
 leaving m3/, m3_clean/, pim-phase1/, and pim-phase2/ completely untouched.
 
 Modules:
-  1. benign  - Real-14.5K sustained benign overhead + HC threshold scaling + swap energy model
-  2. sub1k   - Future sub-1K technology scaling (1/16 scale, W2 & DEC x A1/A3/A4 + REACT-Full)
-  3. real50  - Real-14.5K closed-loop attacks (DEC x A1/A2/A3/A4, N=50 -> Rule-of-Three <= 6%)
-  4. smoke   - UnitMechanisms + BasicClosedLoopSmoke + quick PIM-vs-MC functional check
-  5. all     - benign + sub1k + real50 + summarize
+  1. benign      - Real-14.5K + scaling + HBM3 x32 sustained benign overhead & energy
+  2. a5_focus    - P0-1 boundary-coupling + rot_xor defense vs A5 (1/16 scale, N=100..300)
+  3. hbm3_ecc    - 4-tier HBM2/HBM3 ECC semantics across A1/A3/A5 (1/16 scale)
+  4. sub1k       - Future sub-1K scaling (1/16 scale, W2 & DEC x A1/A3/A4, N=100..300)
+  5. real100     - Real-14.5K closed-loop attacks (DEC x A1..A5, N=50..100)
+  6. e2_faithful - Full-horizon faithful Monte Carlo sweep (swap_acts=8, 200 trials)
+  7. smoke       - UnitMechanisms (10 tests) + BasicClosedLoopSmoke + quick harness check
+  8. all         - benign + a5_focus + hbm3_ecc + sub1k + real100 + e2_faithful + summarize
 """
 from __future__ import annotations
 
@@ -32,6 +35,8 @@ EXP = ROOT / "phase3_exp"
 SIM = EXP / "build/simulator/sim"
 DEVICE_HBM2 = ROOT / "pim-phase1/simulator/ini/HBM2_samsung_2M_16B_x64.ini"
 SYSTEM = EXP / "configs/system_1ch_quiet.ini"
+DEVICE_HBM3_X32 = EXP / "configs/hbm3_x32.ini"
+SYSTEM_HBM3_X32 = EXP / "configs/system_1ch_hbm3_x32.ini"
 RESULTS = EXP / "results/m4_pimswap"
 RUNS = EXP / "runs/M4_pimswap"
 SIM_BASE = 20261122
@@ -48,14 +53,17 @@ E_TSV_DQ_CONSERVATIVE_PJ_PER_BIT = 3.90
 E_TSV_DQ_TYPICAL_PJ_PER_BIT = 7.00
 
 RAW_FIELDS = [
-    "kind", "label", "workload", "scheme", "swap_mode", "attack", "access_mode", "repeats",
+    "kind", "label", "device_arch", "workload", "scheme", "swap_mode", "attack",
+    "ecc_mode", "mapping_mode", "boundary_coupling", "access_mode", "repeats",
     "scale", "hc_target", "index", "seed", "status", "outcome",
     "flips", "latent_flips", "cycles", "pim_items", "useful_pim_items", "replay_pim_items",
     "effective_throughput", "swap_cycles", "swap_count", "swap_ab_acts", "swap_bank_acts",
     "swap_dq_bytes", "swap_bank_grf_bytes", "para_cycles", "para_commands",
-    "para_sb_commands", "para_ab_commands", "total_bank_acts", "c_effective", "r0", "r1",
+    "para_sb_commands", "para_ab_commands", "reg_ref_count", "reg_ref_cycles", "reg_ref_bank_acts",
+    "ecs_alerts", "ondie_sec_miscorrects", "l2_exhausted",
+    "total_bank_acts", "c_effective", "r0", "r1",
     "swap_act_energy_nj", "swap_data_energy_cons_nj", "swap_data_energy_typ_nj",
-    "para_energy_nj", "mitigation_energy_cons_nj", "mitigation_energy_typ_nj",
+    "para_energy_nj", "reg_ref_energy_nj", "mitigation_energy_cons_nj", "mitigation_energy_typ_nj",
     "bit_exact", "replayed", "withheld", "recovery_failed", "misrecovered", "error",
 ]
 
@@ -66,12 +74,13 @@ def grid_seed(grid: str, index: int) -> int:
 
 
 def compute_energy_nj(raw: dict) -> dict:
-    """Compute per-run swap & PARA mitigation energy (nJ) from hardware activity counts."""
+    """Compute per-run swap, PARA, and REG_REF mitigation energy (nJ) from activity counts."""
     swap_bank_acts = float(raw.get("swap_bank_acts", 0) or 0)
     swap_dq_bytes = float(raw.get("swap_dq_bytes", 0) or 0)
     swap_grf_bytes = float(raw.get("swap_bank_grf_bytes", 0) or 0)
     para_sb = float(raw.get("para_sb_commands", 0) or 0)
     para_ab = float(raw.get("para_ab_commands", 0) or 0)
+    reg_ref_bank_acts = float(raw.get("reg_ref_bank_acts", 0) or 0)
 
     swap_act_nj = swap_bank_acts * E_ACT_PRE_NJ
     swap_data_cons_nj = (
@@ -83,13 +92,15 @@ def compute_energy_nj(raw: dict) -> dict:
         + swap_dq_bytes * 8.0 * E_TSV_DQ_TYPICAL_PJ_PER_BIT
     ) / 1000.0
     para_nj = (para_sb * 2.0 + para_ab * 16.0) * E_ACT_PRE_NJ
+    reg_ref_nj = reg_ref_bank_acts * E_ACT_PRE_NJ
     return {
         "swap_act_energy_nj": swap_act_nj,
         "swap_data_energy_cons_nj": swap_data_cons_nj,
         "swap_data_energy_typ_nj": swap_data_typ_nj,
         "para_energy_nj": para_nj,
-        "mitigation_energy_cons_nj": swap_act_nj + swap_data_cons_nj + para_nj,
-        "mitigation_energy_typ_nj": swap_act_nj + swap_data_typ_nj + para_nj,
+        "reg_ref_energy_nj": reg_ref_nj,
+        "mitigation_energy_cons_nj": swap_act_nj + swap_data_cons_nj + para_nj + reg_ref_nj,
+        "mitigation_energy_typ_nj": swap_act_nj + swap_data_typ_nj + para_nj + reg_ref_nj,
     }
 
 
@@ -106,19 +117,35 @@ def make_spec(
     access_mode: str = "reuse",
     repeats: int = 1,
     hc_target: float | None = None,
+    ecc_mode: str = "HBM2_SECDED",
+    mapping_mode: str = "rot_xor",
+    boundary_coupling: bool | None = None,
+    device_arch: str = "HBM2_x64",
 ) -> dict:
     hc_val = HC_FIRST_MIN * scale if hc_target is None else float(hc_target)
     hc_tag = int(round(hc_val))
-    grid = f"{kind}|{workload}|{attack}|{scale:.6f}|{access_mode}|r{repeats}"
+    eff_bc = (scheme == "OURS" or scheme.startswith("OURS-")) if boundary_coupling is None else bool(boundary_coupling)
+    bc_tag = "bc1" if eff_bc else "bc0"
+    grid = (
+        f"{kind}|{workload}|{attack}|{scale:.6f}|{access_mode}|r{repeats}"
+        f"|{device_arch}|{ecc_mode}|{mapping_mode}|{bc_tag}"
+    )
     para_p = PARA_P_14K if scheme == "PARA" else 0.0
-    folder = f"{label}_{workload}_{attack}_{access_mode}_r{repeats}_h{hc_tag}_{index}"
+    folder = (
+        f"{label}_{workload}_{attack}_{access_mode}_r{repeats}_h{hc_tag}"
+        f"_{device_arch}_{ecc_mode}_{mapping_mode}_{bc_tag}_{index}"
+    )
     return {
         "kind": kind,
         "label": label,
+        "device_arch": device_arch,
         "workload": workload,
         "scheme": scheme,
         "swap_mode": swap_mode,
         "attack": attack,
+        "ecc_mode": ecc_mode,
+        "mapping_mode": mapping_mode,
+        "boundary_coupling": eff_bc,
         "access_mode": access_mode,
         "repeats": repeats,
         "scale": scale,
@@ -132,9 +159,10 @@ def make_spec(
 
 def benign_specs() -> list:
     rows = []
-    # Module 1A: Sustained real-14.5K benign overhead across workloads & access modes
+    # Module 1A: Sustained real-14.5K benign overhead across workloads & access modes (N=5)
     variants = [
         ("NONE", "NONE", "mc"),
+        ("REG_REF", "REG_REF", "mc"),
         ("PARA", "PARA", "mc"),
         ("FIX-MC", "FIX", "mc"),
         ("ADA-MC", "ADA", "mc"),
@@ -142,7 +170,7 @@ def benign_specs() -> list:
         ("ReLoop-MC", "OURS", "mc"),
         ("ReLoop-PIM", "OURS", "pim"),
     ]
-    n_rep = 1 if QUICK else 3
+    n_rep = 1 if QUICK else 5
     matrix_1a = [
         ("W2", "streaming", 4),
         ("W2", "reuse", 4),
@@ -162,16 +190,17 @@ def benign_specs() -> list:
                     )
                 )
 
-    # Module 1B: Benign threshold-scaling sweep down to sub-1K
+    # Module 1B: Benign threshold-scaling sweep down to sub-1K (N=3)
     scale_variants = [
         ("NONE", "NONE", "mc"),
+        ("REG_REF", "REG_REF", "mc"),
         ("PARA", "PARA", "mc"),
         ("FIX-MC", "FIX", "mc"),
         ("ADA-MC", "ADA", "mc"),
         ("ReLoop-MC", "OURS", "mc"),
         ("ReLoop-PIM", "OURS", "pim"),
     ]
-    n_scale = 1 if QUICK else 2
+    n_scale = 1 if QUICK else 3
     for hc in (14531, 8000, 4000, 2000, 1000, 908):
         scale = min(1.0, float(hc) / HC_FIRST_MIN)
         for workload, repeats in (("W2", 4), ("DEC", 4)):
@@ -183,26 +212,95 @@ def benign_specs() -> list:
                             access_mode="reuse", repeats=repeats, hc_target=float(hc),
                         )
                     )
+
+    # Module 1C: HBM3 32-bit Pseudo-Channel bandwidth pressure (BL=8, 32B/burst, 1/2 external BW)
+    x32_variants = [
+        ("NONE", "NONE", "mc"),
+        ("REG_REF", "REG_REF", "mc"),
+        ("ReLoop-MC", "OURS", "mc"),
+        ("ReLoop-PIM", "OURS", "pim"),
+    ]
+    n_x32 = 1 if QUICK else 5
+    for workload, access_mode, repeats in (("DEC", "reuse", 4), ("W2", "reuse", 4), ("GEMV", "streaming", 8)):
+        for label, scheme, swap_mode in x32_variants:
+            for idx in range(n_x32):
+                rows.append(
+                    make_spec(
+                        "benign_hbm3_x32", label, workload, scheme, swap_mode, "NO_ATK", 1.0, idx,
+                        access_mode=access_mode, repeats=repeats, hc_target=HC_FIRST_MIN,
+                        ecc_mode="HBM3_ECS", mapping_mode="rot_xor",
+                        device_arch="HBM3_x32",
+                    )
+                )
+    return rows
+
+
+def a5_focus_specs() -> list:
+    """Module 2: P0-1 boundary-coupling & rot_xor security proof against A5 (1/16 scale)."""
+    rows = []
+    configs = [
+        ("ReLoop-PIM-NoBC", "OURS", "pim", "xor", False, 100),
+        ("ReLoop-PIM-BC-XOR", "OURS", "pim", "xor", True, 100),
+        ("ReLoop-PIM-BC-RotXOR", "OURS", "pim", "rot_xor", True, 300),
+        ("NONE", "NONE", "mc", "xor", False, 100),
+    ]
+    for workload in ("W2", "DEC"):
+        for label, scheme, swap_mode, mapping_mode, bc, count in configs:
+            eff_count = 4 if QUICK else count
+            for idx in range(eff_count):
+                rows.append(
+                    make_spec(
+                        "a5_focus", label, workload, scheme, swap_mode, "A5", SCALE_SUB1K, idx,
+                        access_mode="reuse", repeats=1,
+                        ecc_mode="HBM2_SECDED", mapping_mode=mapping_mode, boundary_coupling=bc,
+                    )
+                )
+    return rows
+
+
+def hbm3_ecc_specs() -> list:
+    """Module 3: 4-tier HBM2/HBM3 ECC semantics across A1/A3/A5 (1/16 scale, DEC)."""
+    rows = []
+    ecc_modes = ("HBM2_SECDED", "HBM3_SILENT_CE", "HBM3_ECS", "HBM3_ONDIE_SEC")
+    variants = [
+        ("NONE", "NONE", "mc", 50),
+        ("PARA", "PARA", "mc", 50),
+        ("ReLoop-MC", "OURS", "mc", 50),
+        ("ReLoop-PIM", "OURS", "pim", 100),
+    ]
+    for attack in ("A1", "A3", "A5"):
+        for ecc_mode in ecc_modes:
+            for label, scheme, swap_mode, count in variants:
+                eff_count = 4 if QUICK else count
+                for idx in range(eff_count):
+                    rows.append(
+                        make_spec(
+                            "hbm3_ecc", label, "DEC", scheme, swap_mode, attack, SCALE_SUB1K, idx,
+                            access_mode="reuse", repeats=1,
+                            ecc_mode=ecc_mode, mapping_mode="rot_xor",
+                        )
+                    )
     return rows
 
 
 def sub1k_specs() -> list:
+    """Module 4: Scaled-up 1/16 technology scaling attack + reference matrix."""
     rows = []
     variants = [
-        ("NONE", "NONE", "mc", 50),
-        ("REACT-Full", "REACT_B0", "mc", 50),
-        ("REACT-Sel", "REACT", "mc", 50),
-        ("PARA", "PARA", "mc", 50),
-        ("FIX-MC", "FIX", "mc", 50),
-        ("ADA-MC", "ADA", "mc", 50),
-        ("ReLoop-MC", "OURS", "mc", 50),
-        ("ReLoop-PIM", "OURS", "pim", 100),
+        ("NONE", "NONE", "mc", 100),
+        ("REACT-Full", "REACT_B0", "mc", 100),
+        ("REACT-Sel", "REACT", "mc", 100),
+        ("REG_REF", "REG_REF", "mc", 100),
+        ("PARA", "PARA", "mc", 100),
+        ("FIX-MC", "FIX", "mc", 100),
+        ("ADA-MC", "ADA", "mc", 100),
+        ("ReLoop-MC", "OURS", "mc", 100),
+        ("ReLoop-PIM", "OURS", "pim", 300),
     ]
     for workload in ("W2", "DEC"):
-        # Attack cells (A1, A3, A4)
         for attack in ("A1", "A3", "A4"):
             for label, scheme, swap_mode, count in variants:
-                eff_count = 20 if (label == "FIX-MC" and attack == "A3") else count
+                eff_count = 30 if (label == "FIX-MC" and attack == "A3") else count
                 if QUICK:
                     eff_count = 4
                 for idx in range(eff_count):
@@ -212,8 +310,7 @@ def sub1k_specs() -> list:
                             access_mode="reuse", repeats=1,
                         )
                     )
-        # Single-pass NO_ATK reference under identical 1/16 configuration
-        ref_count = 2 if QUICK else 4
+        ref_count = 2 if QUICK else 5
         for label, scheme, swap_mode, _ in variants:
             for idx in range(ref_count):
                 rows.append(
@@ -225,21 +322,23 @@ def sub1k_specs() -> list:
     return rows
 
 
-def real50_specs() -> list:
+def real100_specs() -> list:
+    """Module 5: Real-14.5K high-confidence closed-loop attacks across A1..A5."""
     rows = []
     variants = [
-        ("NONE", "NONE", "mc"),
-        ("REACT-Sel", "REACT", "mc"),
-        ("FIX-MC", "FIX", "mc"),
-        ("ReLoop-PIM", "OURS", "pim"),
+        ("NONE", "NONE", "mc", 50),
+        ("REACT-Sel", "REACT", "mc", 50),
+        ("FIX-MC", "FIX", "mc", 50),
+        ("REG_REF", "REG_REF", "mc", 50),
+        ("ReLoop-PIM", "OURS", "pim", 100),
     ]
-    count = 4 if QUICK else 50
-    for attack in ("A1", "A2", "A3", "A4"):
-        for label, scheme, swap_mode in variants:
-            for idx in range(count):
+    for attack in ("A1", "A2", "A3", "A4", "A5"):
+        for label, scheme, swap_mode, count in variants:
+            eff_count = 4 if QUICK else count
+            for idx in range(eff_count):
                 rows.append(
                     make_spec(
-                        "real50", label, "DEC", scheme, swap_mode, attack, 1.0, idx,
+                        "real100", label, "DEC", scheme, swap_mode, attack, 1.0, idx,
                         access_mode="reuse", repeats=1,
                     )
                 )
@@ -257,10 +356,15 @@ def run_one(spec: dict) -> dict:
                 and existing.get("swap_mode") == spec["swap_mode"]
                 and existing.get("access_mode") == spec["access_mode"]
                 and int(existing.get("repeats", 1)) == int(spec["repeats"])
+                and existing.get("ecc_mode", "HBM2_SECDED") == spec["ecc_mode"]
+                and existing.get("mapping_mode", "rot_xor") == spec["mapping_mode"]
+                and bool(existing.get("boundary_coupling", True)) == bool(spec["boundary_coupling"])
+                and existing.get("device_arch", "HBM2_x64") == spec["device_arch"]
             ):
                 existing["kind"] = spec["kind"]
                 existing["label"] = spec["label"]
                 existing["hc_target"] = spec["hc_target"]
+                existing["device_arch"] = spec["device_arch"]
                 existing["out"] = str(out)
                 return existing
         except json.JSONDecodeError:
@@ -273,10 +377,15 @@ def run_one(spec: dict) -> dict:
         existing_ld = env.get("LD_LIBRARY_PATH", "")
         env["LD_LIBRARY_PATH"] = f"{anaconda_lib}:{existing_ld}" if existing_ld else str(anaconda_lib)
 
+    dev_ini, sys_ini = (
+        (DEVICE_HBM3_X32, SYSTEM_HBM3_X32)
+        if spec["device_arch"] == "HBM3_x32"
+        else (DEVICE_HBM2, SYSTEM)
+    )
     env.update({
         "PHASE3_CL_RUN": "cell",
-        "PHASE3_DEVICE_INI": str(DEVICE_HBM2),
-        "PHASE3_SYSTEM_INI": str(SYSTEM),
+        "PHASE3_DEVICE_INI": str(dev_ini),
+        "PHASE3_SYSTEM_INI": str(sys_ini),
         "PHASE3_OUT": str(out),
         "PHASE3_WORKLOAD": spec["workload"],
         "PHASE3_SCHEME": spec["scheme"],
@@ -288,6 +397,9 @@ def run_one(spec: dict) -> dict:
         "PHASE3_SWAP_MODE": spec["swap_mode"],
         "PHASE3_ACCESS": spec["access_mode"],
         "PHASE3_REPEAT": str(spec["repeats"]),
+        "PHASE3_ECC_MODE": spec["ecc_mode"],
+        "PHASE3_MAPPING_MODE": spec["mapping_mode"],
+        "PHASE3_DISABLE_BOUNDARY_COUPLING": "0" if spec["boundary_coupling"] else "1",
     })
     cmd = [
         str(SIM),
@@ -297,7 +409,11 @@ def run_one(spec: dict) -> dict:
         "--access-mode", spec["access_mode"],
         "--repeats", str(spec["repeats"]),
         "--gen-mode", "HBM2",
+        "--ecc-mode", spec["ecc_mode"],
+        "--mapping-mode", spec["mapping_mode"],
     ]
+    if not spec["boundary_coupling"]:
+        cmd.append("--disable-boundary-coupling")
     try:
         with (out / "gtest.log").open("w") as handle:
             completed = subprocess.run(
@@ -312,6 +428,7 @@ def run_one(spec: dict) -> dict:
     payload["kind"] = spec["kind"]
     payload["label"] = spec["label"]
     payload["hc_target"] = spec["hc_target"]
+    payload["device_arch"] = spec["device_arch"]
     payload["out"] = str(out)
     result_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
     return payload
@@ -365,10 +482,14 @@ def enrich_row(raw: dict, path: Path | None = None) -> dict:
     return {
         "kind": kind,
         "label": label,
+        "device_arch": raw.get("device_arch", "HBM2_x64"),
         "workload": raw.get("workload", ""),
         "scheme": raw.get("scheme", ""),
         "swap_mode": raw.get("swap_mode", ""),
         "attack": raw.get("attack", ""),
+        "ecc_mode": raw.get("ecc_mode", "HBM2_SECDED"),
+        "mapping_mode": raw.get("mapping_mode", "rot_xor"),
+        "boundary_coupling": bool(raw.get("boundary_coupling", True)),
         "access_mode": raw.get("access_mode", "reuse"),
         "repeats": int(raw.get("repeats", 1) or 1),
         "scale": float(raw.get("scale", 1.0) or 1.0),
@@ -394,6 +515,12 @@ def enrich_row(raw: dict, path: Path | None = None) -> dict:
         "para_commands": int(raw.get("para_commands", 0) or 0),
         "para_sb_commands": int(raw.get("para_sb_commands", 0) or 0),
         "para_ab_commands": int(raw.get("para_ab_commands", 0) or 0),
+        "reg_ref_count": int(raw.get("reg_ref_count", 0) or 0),
+        "reg_ref_cycles": int(raw.get("reg_ref_cycles", 0) or 0),
+        "reg_ref_bank_acts": int(raw.get("reg_ref_bank_acts", 0) or 0),
+        "ecs_alerts": int(raw.get("ecs_alerts", 0) or 0),
+        "ondie_sec_miscorrects": int(raw.get("ondie_sec_miscorrects", 0) or 0),
+        "l2_exhausted": bool(raw.get("l2_exhausted", False)),
         "total_bank_acts": int(raw.get("total_bank_acts", 0) or 0),
         "c_effective": float(raw.get("c_effective", 2.0) or 2.0),
         "r0": int(raw.get("r0", 0) or 0),
@@ -431,100 +558,91 @@ def write_csv(path: Path, rows: list, fields: list) -> None:
             writer.writerow(row)
 
 
-def summarize_benign(rows_14k: list, rows_scale: list) -> None:
+def summarize_benign(rows_14k: list, rows_scale: list, rows_x32: list) -> None:
     def mean_of(items: list, key: str) -> float:
         vals = [float(x[key]) for x in items]
         return sum(vals) / len(vals) if vals else 0.0
 
-    # 1A Summary against matching NONE baseline
-    none_14k = {}
-    grouped_14k = {}
-    for r in rows_14k:
-        if r["status"] != "SUCCESS":
-            continue
-        cfg = (r["workload"], r["access_mode"], r["repeats"])
-        grouped_14k.setdefault((cfg, r["label"]), []).append(r)
-        if r["label"] == "NONE":
-            none_14k.setdefault(cfg, []).append(float(r["cycles"]))
+    def build_benign_summary(rows: list, include_hc: bool = False) -> tuple[list, list]:
+        none_cyc = {}
+        grouped = {}
+        for r in rows:
+            if r["status"] != "SUCCESS":
+                continue
+            cfg = (
+                (round(float(r["hc_target"])), r["workload"], r["access_mode"], r["repeats"], r["device_arch"])
+                if include_hc
+                else (r["workload"], r["access_mode"], r["repeats"], r["device_arch"])
+            )
+            grouped.setdefault((cfg, r["label"]), []).append(r)
+            if r["label"] == "NONE":
+                none_cyc.setdefault(cfg, []).append(float(r["cycles"]))
 
-    sum_14k = []
-    energy_rows = []
-    for (cfg, label), items in sorted(grouped_14k.items()):
-        workload, access_mode, repeats = cfg
-        base_cyc = sum(none_14k[cfg]) / len(none_14k[cfg]) if cfg in none_14k else 0.0
-        m_cyc = mean_of(items, "cycles")
-        ovh_pct = (100.0 * (m_cyc - base_cyc) / base_cyc) if base_cyc > 0 else 0.0
-        row = {
-            "workload": workload, "access_mode": access_mode, "repeats": repeats,
-            "label": label, "scheme": items[0]["scheme"], "swap_mode": items[0]["swap_mode"],
-            "n_success": len(items),
-            "mean_cycles": f"{m_cyc:.1f}",
-            "none_cycles": f"{base_cyc:.1f}",
-            "overhead_pct": f"{ovh_pct:.4f}",
-            "mean_swap_count": f"{mean_of(items, 'swap_count'):.2f}",
-            "mean_swap_cycles": f"{mean_of(items, 'swap_cycles'):.1f}",
-            "mean_swap_ab_acts": f"{mean_of(items, 'swap_ab_acts'):.1f}",
-            "mean_swap_bank_acts": f"{mean_of(items, 'swap_bank_acts'):.1f}",
-            "mean_swap_dq_bytes": f"{mean_of(items, 'swap_dq_bytes'):.1f}",
-            "mean_swap_bank_grf_bytes": f"{mean_of(items, 'swap_bank_grf_bytes'):.1f}",
-            "mean_para_commands": f"{mean_of(items, 'para_commands'):.2f}",
-            "mean_mitigation_energy_cons_nj": f"{mean_of(items, 'mitigation_energy_cons_nj'):.2f}",
-            "mean_mitigation_energy_typ_nj": f"{mean_of(items, 'mitigation_energy_typ_nj'):.2f}",
-            "c_effective": f"{mean_of(items, 'c_effective'):.4f}",
-            "r0": items[0]["r0"], "r1": items[0]["r1"],
-        }
-        sum_14k.append(row)
-        energy_rows.append({
-            "module": "benign_14k", "hc_target": "14531",
-            "workload": workload, "access_mode": access_mode, "repeats": repeats,
-            "label": label, "swap_mode": items[0]["swap_mode"],
-            "mean_swap_count": f"{mean_of(items, 'swap_count'):.2f}",
-            "swap_act_energy_nj": f"{mean_of(items, 'swap_act_energy_nj'):.2f}",
-            "swap_data_energy_cons_nj": f"{mean_of(items, 'swap_data_energy_cons_nj'):.2f}",
-            "swap_data_energy_typ_nj": f"{mean_of(items, 'swap_data_energy_typ_nj'):.2f}",
-            "para_energy_nj": f"{mean_of(items, 'para_energy_nj'):.2f}",
-            "mitigation_energy_cons_nj": f"{mean_of(items, 'mitigation_energy_cons_nj'):.2f}",
-            "mitigation_energy_typ_nj": f"{mean_of(items, 'mitigation_energy_typ_nj'):.2f}",
-        })
+        summary = []
+        energy = []
+        for (cfg, label), items in sorted(grouped.items()):
+            if include_hc:
+                hc_tag, workload, access_mode, repeats, device_arch = cfg
+            else:
+                hc_tag = 14531
+                workload, access_mode, repeats, device_arch = cfg
+            base_cyc = sum(none_cyc[cfg]) / len(none_cyc[cfg]) if cfg in none_cyc else 0.0
+            m_cyc = mean_of(items, "cycles")
+            ovh_pct = (100.0 * (m_cyc - base_cyc) / base_cyc) if base_cyc > 0 else 0.0
+            row = {
+                "hc_target": hc_tag, "scale": f"{items[0]['scale']:.6f}",
+                "device_arch": device_arch, "workload": workload,
+                "access_mode": access_mode, "repeats": repeats,
+                "label": label, "scheme": items[0]["scheme"], "swap_mode": items[0]["swap_mode"],
+                "n_success": len(items),
+                "mean_cycles": f"{m_cyc:.1f}", "none_cycles": f"{base_cyc:.1f}",
+                "overhead_pct": f"{ovh_pct:.4f}",
+                "mean_swap_count": f"{mean_of(items, 'swap_count'):.2f}",
+                "mean_swap_cycles": f"{mean_of(items, 'swap_cycles'):.1f}",
+                "mean_swap_ab_acts": f"{mean_of(items, 'swap_ab_acts'):.1f}",
+                "mean_swap_bank_acts": f"{mean_of(items, 'swap_bank_acts'):.1f}",
+                "mean_swap_dq_bytes": f"{mean_of(items, 'swap_dq_bytes'):.1f}",
+                "mean_swap_bank_grf_bytes": f"{mean_of(items, 'swap_bank_grf_bytes'):.1f}",
+                "mean_para_commands": f"{mean_of(items, 'para_commands'):.2f}",
+                "mean_reg_ref_count": f"{mean_of(items, 'reg_ref_count'):.2f}",
+                "mean_reg_ref_cycles": f"{mean_of(items, 'reg_ref_cycles'):.1f}",
+                "mean_mitigation_energy_cons_nj": f"{mean_of(items, 'mitigation_energy_cons_nj'):.2f}",
+                "mean_mitigation_energy_typ_nj": f"{mean_of(items, 'mitigation_energy_typ_nj'):.2f}",
+                "c_effective": f"{mean_of(items, 'c_effective'):.4f}",
+                "r0": items[0]["r0"], "r1": items[0]["r1"],
+            }
+            summary.append(row)
+            if not include_hc:
+                energy.append({
+                    "module": items[0]["kind"], "hc_target": str(hc_tag),
+                    "device_arch": device_arch, "workload": workload,
+                    "access_mode": access_mode, "repeats": repeats,
+                    "label": label, "swap_mode": items[0]["swap_mode"],
+                    "mean_swap_count": f"{mean_of(items, 'swap_count'):.2f}",
+                    "swap_act_energy_nj": f"{mean_of(items, 'swap_act_energy_nj'):.2f}",
+                    "swap_data_energy_cons_nj": f"{mean_of(items, 'swap_data_energy_cons_nj'):.2f}",
+                    "swap_data_energy_typ_nj": f"{mean_of(items, 'swap_data_energy_typ_nj'):.2f}",
+                    "para_energy_nj": f"{mean_of(items, 'para_energy_nj'):.2f}",
+                    "reg_ref_energy_nj": f"{mean_of(items, 'reg_ref_energy_nj'):.2f}",
+                    "mitigation_energy_cons_nj": f"{mean_of(items, 'mitigation_energy_cons_nj'):.2f}",
+                    "mitigation_energy_typ_nj": f"{mean_of(items, 'mitigation_energy_typ_nj'):.2f}",
+                })
+        return summary, energy
 
-    # 1B Threshold scaling summary
-    none_scale = {}
-    grouped_scale = {}
-    for r in rows_scale:
-        if r["status"] != "SUCCESS":
-            continue
-        cfg = (round(float(r["hc_target"])), r["workload"], r["access_mode"], r["repeats"])
-        grouped_scale.setdefault((cfg, r["label"]), []).append(r)
-        if r["label"] == "NONE":
-            none_scale.setdefault(cfg, []).append(float(r["cycles"]))
-
-    sum_scale = []
-    for (cfg, label), items in sorted(grouped_scale.items()):
-        hc_tag, workload, access_mode, repeats = cfg
-        base_cyc = sum(none_scale[cfg]) / len(none_scale[cfg]) if cfg in none_scale else 0.0
-        m_cyc = mean_of(items, "cycles")
-        ovh_pct = (100.0 * (m_cyc - base_cyc) / base_cyc) if base_cyc > 0 else 0.0
-        sum_scale.append({
-            "hc_target": hc_tag, "scale": f"{items[0]['scale']:.6f}",
-            "workload": workload, "access_mode": access_mode, "repeats": repeats,
-            "label": label, "scheme": items[0]["scheme"], "swap_mode": items[0]["swap_mode"],
-            "n_success": len(items),
-            "mean_cycles": f"{m_cyc:.1f}", "none_cycles": f"{base_cyc:.1f}",
-            "overhead_pct": f"{ovh_pct:.4f}",
-            "mean_swap_count": f"{mean_of(items, 'swap_count'):.2f}",
-            "mean_swap_dq_bytes": f"{mean_of(items, 'swap_dq_bytes'):.1f}",
-            "mean_mitigation_energy_cons_nj": f"{mean_of(items, 'mitigation_energy_cons_nj'):.2f}",
-            "mean_mitigation_energy_typ_nj": f"{mean_of(items, 'mitigation_energy_typ_nj'):.2f}",
-            "c_effective": f"{mean_of(items, 'c_effective'):.4f}",
-            "r0": items[0]["r0"], "r1": items[0]["r1"],
-        })
+    sum_14k, energy_14k = build_benign_summary(rows_14k, include_hc=False)
+    sum_scale, _ = build_benign_summary(rows_scale, include_hc=True)
+    sum_x32, energy_x32 = build_benign_summary(rows_x32, include_hc=False)
+    energy_rows = energy_14k + energy_x32
 
     write_csv(RESULTS / "Benign_14k_runs.csv", rows_14k, RAW_FIELDS)
     write_csv(RESULTS / "Benign_scale_runs.csv", rows_scale, RAW_FIELDS)
+    write_csv(RESULTS / "Benign_hbm3_x32_runs.csv", rows_x32, RAW_FIELDS)
     if sum_14k:
         write_csv(RESULTS / "Benign_14k_summary.csv", sum_14k, list(sum_14k[0].keys()))
     if sum_scale:
         write_csv(RESULTS / "Benign_scaling_summary.csv", sum_scale, list(sum_scale[0].keys()))
+    if sum_x32:
+        write_csv(RESULTS / "Benign_hbm3_x32_summary.csv", sum_x32, list(sum_x32[0].keys()))
     if energy_rows:
         write_csv(RESULTS / "Energy_comparison.csv", energy_rows, list(energy_rows[0].keys()))
 
@@ -532,12 +650,18 @@ def summarize_benign(rows_14k: list, rows_scale: list) -> None:
 def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None:
     grouped = {}
     for r in rows:
-        key = (r["workload"], r["label"], r["scheme"], r["swap_mode"], r["attack"], float(r["scale"]))
+        key = (
+            r["workload"], r["label"], r["scheme"], r["swap_mode"], r["attack"],
+            float(r["scale"]), r.get("device_arch", "HBM2_x64"),
+            r.get("ecc_mode", "HBM2_SECDED"), r.get("mapping_mode", "rot_xor"),
+            bool(r.get("boundary_coupling", True)),
+        )
         grouped.setdefault(key, []).append(r)
 
     summary = []
     for key, samples in sorted(grouped.items()):
-        workload, label, scheme, swap_mode, attack, scale = key
+        (workload, label, scheme, swap_mode, attack, scale,
+         device_arch, ecc_mode, mapping_mode, boundary_coupling) = key
         success = [s for s in samples if s["status"] == "SUCCESS" and s["outcome"]]
         counts = {name: 0 for name in ("O1", "O2", "O3", "O4", "O5", "O6")}
         for s in success:
@@ -548,7 +672,10 @@ def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None
         mean = lambda k: (sum(float(s[k]) for s in success) / n) if n else 0.0
         summary.append({
             "workload": workload, "label": label, "scheme": scheme, "swap_mode": swap_mode,
-            "attack": attack, "scale": scale, "n_success": n, "n_failed": len(samples) - n,
+            "attack": attack, "scale": scale, "device_arch": device_arch,
+            "ecc_mode": ecc_mode, "mapping_mode": mapping_mode,
+            "boundary_coupling": boundary_coupling,
+            "n_success": n, "n_failed": len(samples) - n,
             "O1": counts["O1"], "O2": counts["O2"], "O3": counts["O3"],
             "O4": counts["O4"], "O5": counts["O5"], "O6": counts["O6"],
             "o6_rate": "" if rate is None else f"{rate:.8f}",
@@ -557,10 +684,13 @@ def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None
             "zero_escape_upper": "" if upper is None else f"{upper:.8f}",
             "mean_latent_flips": f"{mean('latent_flips'):.6f}",
             "mean_flips": f"{mean('flips'):.6f}",
+            "mean_ecs_alerts": f"{mean('ecs_alerts'):.3f}",
+            "mean_ondie_sec_miscorrects": f"{mean('ondie_sec_miscorrects'):.6f}",
             "mean_cycles": f"{mean('cycles'):.1f}",
             "mean_swap_cycles": f"{mean('swap_cycles'):.1f}",
             "mean_swap_count": f"{mean('swap_count'):.2f}",
             "mean_swap_dq_bytes": f"{mean('swap_dq_bytes'):.1f}",
+            "mean_reg_ref_count": f"{mean('reg_ref_count'):.2f}",
             "mean_mitigation_energy_cons_nj": f"{mean('mitigation_energy_cons_nj'):.2f}",
             "mean_mitigation_energy_typ_nj": f"{mean('mitigation_energy_typ_nj'):.2f}",
             "mean_effective_throughput": f"{mean('effective_throughput'):.8e}",
@@ -574,15 +704,22 @@ def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None
 def summarize() -> None:
     rows_14k = load_kind("benign_14k")
     rows_scale = load_kind("benign_scale")
-    summarize_benign(rows_14k, rows_scale)
+    rows_x32 = load_kind("benign_hbm3_x32")
+    summarize_benign(rows_14k, rows_scale, rows_x32)
+
+    a5_rows = load_kind("a5_focus")
+    summarize_closed_loop(a5_rows, RESULTS / "A5_focus_runs.csv", RESULTS / "A5_focus_summary.csv")
+
+    ecc_rows = load_kind("hbm3_ecc")
+    summarize_closed_loop(ecc_rows, RESULTS / "HBM3_ecc_runs.csv", RESULTS / "HBM3_ecc_summary.csv")
 
     sub1k_rows = load_kind("sub1k")
     sub1k_ref_rows = load_kind("sub1k_ref")
     summarize_closed_loop(sub1k_rows, RESULTS / "Sub1k_runs.csv", RESULTS / "Sub1k_summary.csv")
     summarize_closed_loop(sub1k_ref_rows, RESULTS / "Sub1k_benign_runs.csv", RESULTS / "Sub1k_benign_summary.csv")
 
-    real50_rows = load_kind("real50")
-    summarize_closed_loop(real50_rows, RESULTS / "Real50_runs.csv", RESULTS / "Real50_summary.csv")
+    real100_rows = load_kind("real100")
+    summarize_closed_loop(real100_rows, RESULTS / "Real100_runs.csv", RESULTS / "Real100_summary.csv")
     print(f"Summarized into {RESULTS}", flush=True)
 
 
@@ -601,9 +738,10 @@ def run_smoke() -> None:
 
     smoke_specs = [
         make_spec("smoke", "NONE", "DEC", "NONE", "mc", "NO_ATK", 1.0, 0, access_mode="reuse", repeats=4, hc_target=14531),
-        make_spec("smoke", "PARA", "DEC", "PARA", "mc", "NO_ATK", 1.0, 0, access_mode="reuse", repeats=4, hc_target=14531),
+        make_spec("smoke", "REG_REF", "DEC", "REG_REF", "mc", "NO_ATK", 1.0, 0, access_mode="reuse", repeats=4, hc_target=14531),
         make_spec("smoke", "ReLoop-MC", "W4", "OURS", "mc", "NO_ATK", 2000.0 / HC_FIRST_MIN, 0, access_mode="reuse", repeats=1, hc_target=2000),
         make_spec("smoke", "ReLoop-PIM", "W4", "OURS", "pim", "NO_ATK", 2000.0 / HC_FIRST_MIN, 0, access_mode="reuse", repeats=1, hc_target=2000),
+        make_spec("smoke", "ReLoop-PIM-x32", "DEC", "OURS", "pim", "NO_ATK", 1.0, 0, access_mode="reuse", repeats=1, hc_target=14531, ecc_mode="HBM3_ECS", device_arch="HBM3_x32"),
     ]
     rows = run_pool(smoke_specs, "smoke")
     by_label = {r["label"]: r for r in rows}
@@ -618,6 +756,20 @@ def run_smoke() -> None:
         raise SystemExit("Smoke invariant violated: expected pim_dq==0 and pim_swap_cycles < mc_swap_cycles")
 
 
+def run_e2_faithful() -> list:
+    from phase3_exp.mc.e2_revise import write_faithful_security
+
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True).strip()
+    except Exception:
+        commit = "unknown"
+    trials = 20 if QUICK else 200
+    out_csv = RESULTS / "E2_faithful_security.csv"
+    rows = write_faithful_security(out_csv, commit=commit, trials=trials, swap_acts=8, workers=WORKERS)
+    print(f"[e2_faithful] wrote {len(rows)} rows (trials={trials}) -> {out_csv}", flush=True)
+    return rows
+
+
 def main() -> None:
     phase = sys.argv[1] if len(sys.argv) > 1 else "all"
     if phase == "smoke":
@@ -625,11 +777,17 @@ def main() -> None:
         return
     if phase in ("all", "benign"):
         run_pool(benign_specs(), "benign")
+    if phase in ("all", "a5_focus"):
+        run_pool(a5_focus_specs(), "a5_focus")
+    if phase in ("all", "hbm3_ecc"):
+        run_pool(hbm3_ecc_specs(), "hbm3_ecc")
     if phase in ("all", "sub1k"):
         run_pool(sub1k_specs(), "sub1k")
-    if phase in ("all", "real50"):
-        run_pool(real50_specs(), "real50")
-    if phase in ("all", "benign", "sub1k", "real50", "summarize"):
+    if phase in ("all", "real100"):
+        run_pool(real100_specs(), "real100")
+    if phase in ("all", "e2_faithful"):
+        run_e2_faithful()
+    if phase in ("all", "benign", "a5_focus", "hbm3_ecc", "sub1k", "real100", "summarize"):
         summarize()
 
 

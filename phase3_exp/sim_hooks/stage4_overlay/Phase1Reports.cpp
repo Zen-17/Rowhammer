@@ -34,9 +34,31 @@ void Phase1Reports::onDetected(const Phase1Detection& detection)
         return;
 
     const bool is_ce = (detection.status == Phase1EccStatus::CORRECTED);
-    if (is_ce && on_die_ecc_mode_)
+    if (is_ce && ecc_mode_ != Phase1EccReportMode::HBM2_SECDED)
     {
         on_die_masked_ce_++;
+        if (ecc_mode_ == Phase1EccReportMode::HBM3_ECS)
+        {
+            const unsigned bankIdx = detection.actual_bank % 16u;
+            ecs_ce_counts_[bankIdx] += 1u;
+            if (ecs_ce_counts_[bankIdx] >= ecs_threshold_)
+            {
+                ecs_ce_counts_[bankIdx] = 0u;
+                ecs_alerts_++;
+                if (defer_ce_hook_)
+                {
+                    PendingEcs ecsItem;
+                    ecsItem.ready_cycle = detection.detect_cycle + std::max<uint64_t>(1, transport_delay_);
+                    ecsItem.actual_bank = detection.actual_bank;
+                    ecsItem.physical_row = detection.row;
+                    pending_ecs_.push_back(ecsItem);
+                }
+                else
+                {
+                    phase3NoteCe(detection.actual_bank, detection.row);
+                }
+            }
+        }
         return;
     }
 
@@ -124,6 +146,12 @@ void Phase1Reports::onUnprotectedFormat(const Phase1FormatEvent& event)
 
 void Phase1Reports::tick(uint64_t cycle)
 {
+    while (!pending_ecs_.empty() && pending_ecs_.front().ready_cycle <= cycle)
+    {
+        const PendingEcs& ecsItem = pending_ecs_.front();
+        phase3NoteCe(ecsItem.actual_bank, ecsItem.physical_row);
+        pending_ecs_.pop_front();
+    }
     if (pending_.empty())
         return;
     const Pending& front = pending_.front();

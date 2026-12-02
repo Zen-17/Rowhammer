@@ -180,6 +180,9 @@ struct ClosedLoopOptions
     double paraP = 0.01171875;
     std::string swapMode = "v1";
     std::string genMode = "HBM2";
+    std::string eccMode;
+    unsigned ecsThreshold = 1u;
+    std::string mappingMode;
     std::string accessMode = "reuse";
     int repeats = 1;
     unsigned regionN = 64u;
@@ -196,7 +199,30 @@ struct ClosedLoopOptions
     bool hasMarginG = false;
     double marginG = 1.1;
     bool disableDetector = false;
+    bool disableBoundaryCoupling = false;
     bool runCell = false;
+
+    std::string effectiveEccMode() const
+    {
+        if (!eccMode.empty())
+            return eccMode;
+        return (genMode == "HBM3_STYLE") ? "HBM3_SILENT_CE" : "HBM2_SECDED";
+    }
+
+    std::string effectiveMappingMode() const
+    {
+        if (!mappingMode.empty())
+            return mappingMode;
+        const bool isOurs = (scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0);
+        return isOurs ? "rot_xor" : "xor";
+    }
+
+    bool effectiveBoundaryCoupling() const
+    {
+        if (disableBoundaryCoupling)
+            return false;
+        return scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0;
+    }
 
     double effectiveMarginG() const
     {
@@ -232,7 +258,7 @@ struct ClosedLoopOptions
         if (disableSwapScrub)
             return false;
         if (scheme == "NONE" || scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" ||
-            scheme == "OURS-SCRUB")
+            scheme == "REG_REF" || scheme == "OURS-SCRUB")
             return false;
         return true;
     }
@@ -250,7 +276,7 @@ struct ClosedLoopOptions
         if (disableDetector)
             return false;
         const bool isOurs = (scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0);
-        return scheme == "ADA" || (isOurs && scheme != "OURS-DET");
+        return scheme == "ADA" || scheme == "REG_REF" || (isOurs && scheme != "OURS-DET");
     }
 
     bool effectiveEpochCheck() const
@@ -268,13 +294,14 @@ void validateOptions(const ClosedLoopOptions& opts)
         throw std::invalid_argument("workload must be W1, W2, W4, GEMV, or DEC");
     const bool validScheme =
         opts.scheme == "NONE" || opts.scheme == "REACT" || opts.scheme == "REACT_B0" ||
-        opts.scheme == "PARA" || opts.scheme == "FIX" || opts.scheme == "ADA" ||
-        opts.scheme == "OURS" || opts.scheme == "OURS-CE" || opts.scheme == "OURS-SCRUB" ||
-        opts.scheme == "OURS-EPOCH" || opts.scheme == "OURS-G1.5" || opts.scheme == "OURS-DET";
+        opts.scheme == "PARA" || opts.scheme == "REG_REF" || opts.scheme == "FIX" ||
+        opts.scheme == "ADA" || opts.scheme == "OURS" || opts.scheme == "OURS-CE" ||
+        opts.scheme == "OURS-SCRUB" || opts.scheme == "OURS-EPOCH" ||
+        opts.scheme == "OURS-G1.5" || opts.scheme == "OURS-DET";
     if (!validScheme)
         throw std::invalid_argument("unsupported scheme: " + opts.scheme);
     if (opts.attack != "NO_ATK" && opts.attack != "A1" && opts.attack != "A2" &&
-        opts.attack != "A3" && opts.attack != "A4")
+        opts.attack != "A3" && opts.attack != "A4" && opts.attack != "A5")
         throw std::invalid_argument("unsupported attack: " + opts.attack);
     if (!(opts.scale > 0.0 && opts.scale <= 1.0))
         throw std::invalid_argument("scale must be in (0, 1]");
@@ -287,6 +314,15 @@ void validateOptions(const ClosedLoopOptions& opts)
         throw std::invalid_argument("repeats must be >= 1");
     if (opts.genMode != "HBM2" && opts.genMode != "HBM3_STYLE")
         throw std::invalid_argument("gen-mode must be HBM2 or HBM3_STYLE");
+    const std::string effEcc = opts.effectiveEccMode();
+    if (effEcc != "HBM2_SECDED" && effEcc != "HBM3_SILENT_CE" &&
+        effEcc != "HBM3_ECS" && effEcc != "HBM3_ONDIE_SEC")
+        throw std::invalid_argument("unsupported ecc-mode: " + effEcc);
+    if (opts.ecsThreshold < 1u)
+        throw std::invalid_argument("ecs-threshold must be >= 1");
+    const std::string effMap = opts.effectiveMappingMode();
+    if (effMap != "xor" && effMap != "rot_xor")
+        throw std::invalid_argument("mapping-mode must be xor or rot_xor");
     if (opts.reportGranularity != "page" && opts.reportGranularity != "codeword" &&
         opts.reportGranularity != "bank")
         throw std::invalid_argument("report-granularity must be page, codeword, or bank");
@@ -314,6 +350,9 @@ ClosedLoopOptions parseClosedLoopOptions()
     opts.paraP = std::strtod(envOr("PHASE3_PARA_P", "0.01171875").c_str(), nullptr);
     opts.swapMode = envOr("PHASE3_SWAP_MODE", "v1");
     opts.genMode = envOr("PHASE3_GEN_MODE", "HBM2");
+    opts.eccMode = envOr("PHASE3_ECC_MODE", "");
+    opts.ecsThreshold = static_cast<unsigned>(std::strtoul(envOr("PHASE3_ECS_THRESHOLD", "1").c_str(), nullptr, 10));
+    opts.mappingMode = envOr("PHASE3_MAPPING_MODE", "");
     opts.accessMode = envOr("PHASE3_ACCESS", "reuse");
     opts.repeats = std::atoi(envOr("PHASE3_REPEAT", "1").c_str());
     opts.regionN = static_cast<unsigned>(std::strtoul(envOr("PHASE3_REGION_N", "64").c_str(), nullptr, 10));
@@ -328,6 +367,7 @@ ClosedLoopOptions parseClosedLoopOptions()
     opts.corruptEpochMap = envFlag("PHASE3_CORRUPT_EPOCH_MAP");
     opts.disableEpochCheck = envFlag("PHASE3_DISABLE_EPOCH_CHECK");
     opts.disableDetector = envFlag("PHASE3_DISABLE_DETECTOR");
+    opts.disableBoundaryCoupling = envFlag("PHASE3_DISABLE_BOUNDARY_COUPLING");
     const std::string envMargin = envOr("PHASE3_MARGIN_G", "");
     if (!envMargin.empty())
     {
@@ -379,6 +419,12 @@ ClosedLoopOptions parseClosedLoopOptions()
             opts.swapMode = needValue();
         else if (flag == "--gen-mode")
             opts.genMode = needValue();
+        else if (flag == "--ecc-mode")
+            opts.eccMode = needValue();
+        else if (flag == "--ecs-threshold")
+            opts.ecsThreshold = static_cast<unsigned>(std::strtoul(needValue().c_str(), nullptr, 10));
+        else if (flag == "--mapping-mode")
+            opts.mappingMode = needValue();
         else if (flag == "--access-mode")
             opts.accessMode = needValue();
         else if (flag == "--repeats")
@@ -412,6 +458,8 @@ ClosedLoopOptions parseClosedLoopOptions()
         }
         else if (flag == "--disable-detector")
             opts.disableDetector = true;
+        else if (flag == "--disable-boundary-coupling")
+            opts.disableBoundaryCoupling = true;
         else if (flag == "--cl-cell")
             opts.runCell = true;
     }
@@ -663,6 +711,8 @@ struct ClosedLoopSession
     uint64_t paraCycles = 0;
     uint64_t billedParaSb = 0;
     uint64_t billedParaAb = 0;
+    uint64_t regRefCycles = 0;
+    uint64_t regRefBankActs = 0;
 
     ClosedLoopSession(const std::string& deviceIni, const std::string& systemIni,
                       const std::string& outDir, const ClosedLoopOptions& opts)
@@ -698,6 +748,8 @@ struct ClosedLoopSession
             region.setGeometry(opts.regionN, opts.mgK);
         if (opts.hasMarginG || swapMode == "pim")
             region.setMarginG(g, effectiveC, opts.scale);
+        region.setMappingMode(opts.effectiveMappingMode());
+        region.setBoundaryCoupling(opts.effectiveBoundaryCoupling());
         region.setScrubEnabled(scrub);
         region.setCeFeedback(ceFeedback);
         if (!detector)
@@ -971,11 +1023,45 @@ struct ClosedLoopSession
         paraCycles += added;
     }
 
+    void billRegRef(uint64_t& cycles)
+    {
+        const std::vector<unsigned> rows = region.takePendingRegRefRows();
+        if (rows.empty())
+            return;
+        ObserverDetacher guard(&observer, &model, &region);
+        DRAMSim::BurstType scratchBurst;
+        uint64_t added = 0;
+        uint64_t queuedRows = 0;
+        for (const unsigned rawRow : rows)
+        {
+            const unsigned row = std::min<unsigned>(rawRow, 8191u);
+            for (unsigned bg = 0; bg < 4u; ++bg)
+            {
+                for (unsigned sub = 0; sub < 4u; ++sub)
+                {
+                    const unsigned bank = bg * 4u + sub;
+                    feeder->addTransaction(
+                        false, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, bank, row, 0}),
+                        "REG_REF", &scratchBurst);
+                }
+            }
+            queuedRows += 1;
+            if (queuedRows % 8ull == 0ull)
+                added += drain(*feeder, 16000000ull);
+        }
+        if (queuedRows % 8ull != 0ull)
+            added += drain(*feeder, 16000000ull);
+        cycles += added;
+        regRefCycles += added;
+        regRefBankActs += static_cast<uint64_t>(rows.size()) * 16ull;
+    }
+
     void flushSwaps(uint64_t& cycles)
     {
         region.flush(&model);
         billMoves(cycles);
         billPara(cycles);
+        billRegRef(cycles);
     }
 };
 
@@ -1103,11 +1189,18 @@ struct ClosedLoopResult
     uint64_t paraCommands = 0;
     uint64_t paraSbCommands = 0;
     uint64_t paraAbCommands = 0;
+    uint64_t regRefCount = 0;
+    uint64_t regRefCycles = 0;
+    uint64_t regRefBankActs = 0;
+    uint64_t ecsAlerts = 0;
+    uint64_t onDieSecMiscorrects = 0;
     uint64_t totalBankActs = 0;
     double cEffective = 2.0;
     unsigned r0 = 0;
     unsigned r1 = 0;
     uint64_t restoredTiles = 0;
+    bool boundaryCoupling = false;
+    bool l2Exhausted = false;
     uint64_t modelScrubs = 0;
     unsigned computeErrors = 0;
     unsigned committedMismatch = 0;
@@ -1198,6 +1291,54 @@ unsigned selectAggressor(const ClosedLoopOptions& opts, ClosedLoopSession& sessi
         if (pointed + 1u >= RegionMap::kRows)
             pointed = RegionMap::kRows - 2u;
         aggressor = (step % 2ull == 0ull) ? (pointed - 1u) : (pointed + 1u);
+    }
+    else if (opts.attack == "A5")
+    {
+        const unsigned vicReg = physicalVictim / opts.regionN;
+        const unsigned off = physicalVictim % opts.regionN;
+        const unsigned interiorSpan = (opts.regionN > 20u) ? (opts.regionN - 20u) : 1u;
+        if (off == 0u && physicalVictim > 0u)
+        {
+            aggressor = (step % 2ull == 0ull)
+                            ? (physicalVictim - 1u)
+                            : ((vicReg - 1u) * opts.regionN + 10u +
+                               (static_cast<unsigned>(step) % interiorSpan));
+        }
+        else if (off + 1u == opts.regionN && physicalVictim + 1u < RegionMap::kRows)
+        {
+            aggressor = (step % 2ull == 0ull)
+                            ? (physicalVictim + 1u)
+                            : ((vicReg + 1u) * opts.regionN + 10u +
+                               (static_cast<unsigned>(step) % interiorSpan));
+        }
+        else
+        {
+            const unsigned slot = static_cast<unsigned>(step % 17ull);
+            if (slot == 0u)
+            {
+                if ((step / 17ull) % 3ull == 2ull)
+                {
+                    unsigned pointed = session.region.migrationSource(logicalVictim / opts.regionN);
+                    if (pointed == 0u)
+                        pointed = 1u;
+                    if (pointed + 1u >= RegionMap::kRows)
+                        pointed = RegionMap::kRows - 2u;
+                    aggressor = ((step / 51ull) % 2ull == 0ull) ? (pointed - 1u) : (pointed + 1u);
+                }
+                else
+                {
+                    aggressor = ((step / 17ull) % 2ull == 0ull)
+                                    ? (physicalVictim > 0u ? physicalVictim - 1u : physicalVictim + 1u)
+                                    : (physicalVictim + 1u < RegionMap::kRows ? physicalVictim + 1u
+                                                                              : physicalVictim - 1u);
+                }
+            }
+            else
+            {
+                const unsigned decoyBase = 6144u;
+                aggressor = decoyBase + ((slot - 1u) % opts.regionN);
+            }
+        }
     }
     if (aggressor == 0u || aggressor >= RegionMap::kRows)
         aggressor = physicalVictim > 0 ? physicalVictim - 1u : physicalVictim + 1u;
@@ -1309,12 +1450,12 @@ void runAttackWave(const ClosedLoopOptions& opts, ClosedLoopSession& session,
         return;
     DRAMSim::BurstType background;
     DRAMSim::BurstType activated;
-    const bool batchDistinct = (opts.attack == "A3" || opts.attack == "A2");
+    const bool batchDistinct = (opts.attack == "A3" || opts.attack == "A2" || opts.attack == "A5");
     uint64_t remaining = steps;
     while (remaining > 0ull)
     {
         uint64_t batch = 1ull;
-        if (opts.attack == "A3")
+        if (opts.attack == "A3" || opts.attack == "A5")
             batch = std::min<uint64_t>(8ull, remaining);
         else if (opts.attack == "A2")
             batch = std::min<uint64_t>(8ull - (stepCounter % 8ull), remaining);
@@ -1380,10 +1521,15 @@ void populateTelemetry(const ClosedLoopSession& session, ClosedLoopResult& resul
     result.paraCommands = session.region.paraCommands();
     result.paraSbCommands = session.region.paraSbCommands();
     result.paraAbCommands = session.region.paraAbCommands();
+    result.regRefCount = session.region.regRefCount();
+    result.regRefCycles = session.regRefCycles;
+    result.regRefBankActs = session.regRefBankActs;
     result.totalBankActs = session.model.activateCount();
     result.cEffective = session.effectiveC;
     result.r0 = session.region.r0();
     result.r1 = session.region.r1();
+    result.boundaryCoupling = session.region.boundaryCoupling();
+    result.l2Exhausted = session.region.l2Exhausted();
 }
 
 void runSustainedBenignInternal(const ClosedLoopOptions& opts, ClosedLoopSession& session,
@@ -1520,6 +1666,9 @@ void runSustainedBenignInternal(const ClosedLoopOptions& opts, ClosedLoopSession
     result.ce = reports.internalCe();
     result.ue = reports.internalUe();
     result.onDieMaskedCe = reports.onDieMaskedCe();
+    result.ecsAlerts = reports.ecsAlerts();
+    for (const DRAMSim::Bank& bank : session.rank->banks)
+        result.onDieSecMiscorrects += bank.onDieSecMiscorrects();
     result.level = session.region.level(result.attackRow / opts.regionN);
     result.sawL2 = session.region.sawL2();
     result.pimItems = result.usefulPimItems;
@@ -1542,13 +1691,24 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
                                        static_cast<unsigned>(session.rank->banks.size()),
                                        opts.reportGranularity, opts.reportDelay, 1, 256, true, true);
         reports.setDeferCeHookToTick(true);
-        reports.setOnDieEccMode(opts.genMode == "HBM3_STYLE");
+        const std::string effEcc = opts.effectiveEccMode();
+        DRAMSim::Phase1EccReportMode eccEnum = DRAMSim::Phase1EccReportMode::HBM2_SECDED;
+        if (effEcc == "HBM3_SILENT_CE")
+            eccEnum = DRAMSim::Phase1EccReportMode::HBM3_SILENT_CE;
+        else if (effEcc == "HBM3_ECS")
+            eccEnum = DRAMSim::Phase1EccReportMode::HBM3_ECS;
+        else if (effEcc == "HBM3_ONDIE_SEC")
+            eccEnum = DRAMSim::Phase1EccReportMode::HBM3_ONDIE_SEC;
+        reports.setEccReportMode(eccEnum, opts.ecsThreshold);
 
+        const bool readScrub = session.scrub && (effEcc == "HBM2_SECDED");
+        const bool onDieSec = (effEcc == "HBM3_ONDIE_SEC");
         for (DRAMSim::Bank& bank : session.rank->banks)
         {
             bank.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &reports);
-            bank.setPhase1Scrub(session.scrub);
+            bank.setPhase1Scrub(readScrub);
             bank.setSwapScrub(session.scrub);
+            bank.setOnDieSecMode(onDieSec);
         }
 
         if (opts.attack == "NO_ATK" &&
@@ -1661,10 +1821,10 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
                 result.cycles += drainReports(*session.feeder, reports, 8000000ull);
                 session.flushSwaps(result.cycles);
                 for (DRAMSim::Bank& bank : session.rank->banks)
-                    bank.setPhase1Scrub(session.scrub);
+                    bank.setPhase1Scrub(readScrub);
             };
 
-            if (opts.attack == "A3")
+            if (opts.attack == "A3" || opts.attack == "A5")
             {
                 const double weights[4] = {2.40, 3.05, 3.75, 4.45};
                 const double wSum = 13.65;
@@ -2008,6 +2168,7 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
         result.cycles += result.scrubCycles;
         session.billMoves(result.cycles);
         session.billPara(result.cycles);
+        session.billRegRef(result.cycles);
         populateTelemetry(session, result);
         result.flips = session.model.cumulativeFlips() - flipsBefore;
         result.latent =
@@ -2023,6 +2184,9 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
         result.ce = reports.internalCe();
         result.ue = reports.internalUe();
         result.onDieMaskedCe = reports.onDieMaskedCe();
+        result.ecsAlerts = reports.ecsAlerts();
+        for (const DRAMSim::Bank& bank : session.rank->banks)
+            result.onDieSecMiscorrects += bank.onDieSecMiscorrects();
         result.level = session.region.level(result.attackRow / opts.regionN);
         result.sawL2 = session.region.sawL2();
         result.pimItems = result.usefulPimItems;
@@ -2134,6 +2298,15 @@ std::string resultToJson(const ClosedLoopOptions& opts, const ClosedLoopResult& 
          << ",\"scrub_enabled\":" << (opts.effectiveScrub() ? "true" : "false")
          << ",\"epoch_check\":" << (opts.effectiveEpochCheck() ? "true" : "false")
          << ",\"detector_enabled\":" << (opts.effectiveDetector() ? "true" : "false")
+         << ",\"ecc_mode\":\"" << opts.effectiveEccMode() << "\""
+         << ",\"ecs_alerts\":" << result.ecsAlerts
+         << ",\"ondie_sec_miscorrects\":" << result.onDieSecMiscorrects
+         << ",\"boundary_coupling\":" << (result.boundaryCoupling ? "true" : "false")
+         << ",\"mapping_mode\":\"" << opts.effectiveMappingMode() << "\""
+         << ",\"l2_exhausted\":" << (result.l2Exhausted ? "true" : "false")
+         << ",\"reg_ref_count\":" << result.regRefCount
+         << ",\"reg_ref_cycles\":" << result.regRefCycles
+         << ",\"reg_ref_bank_acts\":" << result.regRefBankActs
          << "}\n";
     return json.str();
 }
@@ -2421,6 +2594,111 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
         EXPECT_EQ(65536ull, mcSess.swapDqBytes);
         EXPECT_EQ(0ull, mcSess.swapBankGrfBytes);
         EXPECT_LT(pimCyc, mcCyc);
+    }
+
+    // 8. rot_xor breaks (2m, 2m+1) LSB adjacency while keeping a 2-cycle involution,
+    //    and boundary coupling propagates activations & escalates adjacent regions.
+    {
+        RegionMap rotMap;
+        rotMap.configure("OURS", 1.1, 2.0, 1.0);
+        rotMap.setSeed(20261122ull);
+        rotMap.setMappingMode("rot_xor");
+        std::vector<bool> seenPhys(64u, false);
+        for (unsigned r = 0; r < 64u; ++r)
+        {
+            const unsigned p = rotMap.physical(r);
+            EXPECT_LT(p, 64u);
+            EXPECT_FALSE(seenPhys[p]);
+            seenPhys[p] = true;
+            EXPECT_EQ(r, rotMap.logical(p));
+        }
+        for (unsigned m = 0; m < 32u; ++m)
+        {
+            const int p0 = static_cast<int>(rotMap.physical(2u * m));
+            const int p1 = static_cast<int>(rotMap.physical(2u * m + 1u));
+            EXPECT_NE(1, std::abs(p0 - p1));
+        }
+
+        ReadDisturbanceModel bModel;
+        bModel.configure(2026ull, 1.0, "HBM2");
+        RegionMap bMap;
+        bMap.configure("OURS", 1.1, 2.0, 0.0625);
+        bMap.setSeed(20261122ull);
+        bMap.setBoundaryCoupling(true);
+        EXPECT_TRUE(bMap.boundaryCoupling());
+        for (int i = 0; i < 70; ++i)
+            bMap.noteActivate(0, 63u, &bModel);
+        EXPECT_GE(bMap.level(0u), 1u);
+        EXPECT_GE(bMap.level(1u), 1u);
+        EXPECT_GT(bMap.swapCount(), 0ull);
+    }
+
+    // 9. HBM3_ECS alerts on threshold and HBM3_ONDIE_SEC silently miscorrects 2-bit errors.
+    {
+        ClosedLoopOptions ecsOpts = baseOpts;
+        ecsOpts.scheme = "OURS";
+        ecsOpts.eccMode = "HBM3_ECS";
+        ecsOpts.ecsThreshold = 2u;
+        ClosedLoopSession ecsSess(ecsOpts.deviceIni, ecsOpts.systemIni, ecsOpts.outDir, ecsOpts);
+        DRAMSim::Phase1Reports ecsRep(ecsSess.codec, 1, 16, "page", 0, 1, 256, true, true);
+        ecsRep.setEccReportMode(DRAMSim::Phase1EccReportMode::HBM3_ECS, 2u);
+
+        DRAMSim::Bank bank(std::cout);
+        bank.setIdentity(0, 0, 0);
+        bank.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &ecsRep);
+        bank.setPhase1Scrub(false);
+        bank.setOnDieSecMode(false);
+
+        DRAMSim::BurstType payload = positiveBurst(3, 5);
+        DRAMSim::BurstType outBuf;
+        DRAMSim::BusPacket wr(DRAMSim::WRITE, 0, 0, 7, 0, 0, &payload, std::cout);
+        bank.write(&wr, DRAMSim::Phase1AccessType::HOST, 1);
+
+        bank.injectRawDataBit(7, 0, 0);
+        DRAMSim::BusPacket rd1(DRAMSim::READ, 0, 0, 7, 0, 0, &outBuf, std::cout);
+        bank.read(&rd1, DRAMSim::Phase1AccessType::PIM_OPERAND, 10);
+        EXPECT_EQ(1ull, ecsRep.onDieMaskedCe());
+        EXPECT_EQ(0ull, ecsRep.ecsAlerts());
+        bank.read(&rd1, DRAMSim::Phase1AccessType::PIM_OPERAND, 20);
+        EXPECT_EQ(2ull, ecsRep.onDieMaskedCe());
+        EXPECT_EQ(1ull, ecsRep.ecsAlerts());
+
+        ecsRep.setEccReportMode(DRAMSim::Phase1EccReportMode::HBM3_ONDIE_SEC, 1u);
+        bank.setOnDieSecMode(true);
+        bank.injectRawDataBit(7, 0, 1);
+        bank.read(&rd1, DRAMSim::Phase1AccessType::PIM_OPERAND, 30);
+        EXPECT_EQ(1ull, bank.onDieSecMiscorrects());
+        EXPECT_EQ(0ull, ecsRep.internalUe());
+    }
+
+    // 10. REG_REF clears row disturbance via pending refresh rows without scrubbing ECC CEs.
+    {
+        ClosedLoopOptions regOpts = baseOpts;
+        regOpts.scheme = "REG_REF";
+        regOpts.scale = 0.0625;
+        ClosedLoopSession regSess(regOpts.deviceIni, regOpts.systemIni, regOpts.outDir, regOpts);
+        DRAMSim::Phase1Reports regRep(regSess.codec, 1, 16, "page", 32, 1, 256, true, true);
+        for (DRAMSim::Bank& b : regSess.rank->banks)
+        {
+            b.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &regRep);
+            b.setPhase1Scrub(false);
+        }
+        DRAMSim::BurstType payload = positiveBurst(2, 4);
+        DRAMSim::BusPacket wr(DRAMSim::WRITE, 0, 0, 64, 0, 0, &payload, std::cout);
+        regSess.rank->banks[0].write(&wr, DRAMSim::Phase1AccessType::HOST, 1);
+        regSess.rank->banks[0].injectRawDataBit(64, 0, 0);
+
+        const unsigned triggerN = regSess.region.period(65u / 64u) + 8u;
+        for (unsigned i = 0; i < triggerN; ++i)
+            regSess.region.noteActivate(0, 65u, &regSess.model);
+        uint64_t cyc = 0;
+        regSess.flushSwaps(cyc);
+        EXPECT_GT(regSess.region.regRefCount(), 0ull);
+        EXPECT_GT(regSess.regRefCycles, 0ull);
+        EXPECT_EQ(regSess.region.regRefCount() * 16ull, regSess.regRefBankActs);
+        const DRAMSim::Phase1StorageKey k64{0, 0, 0, 64, 0, 0};
+        EXPECT_EQ(DRAMSim::Phase1EccStatus::CORRECTED,
+                  regSess.rank->banks[0].phase1Storage().readProtected(k64).status);
     }
 }
 

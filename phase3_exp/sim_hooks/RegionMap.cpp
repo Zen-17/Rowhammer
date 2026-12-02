@@ -23,14 +23,16 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
 {
     const bool ours = scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0;
     if (scheme != "FIX" && scheme != "ADA" && !ours && scheme != "PARA" && scheme != "NONE" &&
-        scheme != "REACT" && scheme != "REACT_B0")
+        scheme != "REACT" && scheme != "REACT_B0" && scheme != "REG_REF")
         throw std::invalid_argument(
-            "region scheme is not one of FIX, ADA, OURS, PARA, REACT, REACT_B0, NONE");
+            "region scheme is not one of FIX, ADA, OURS, PARA, REACT, REACT_B0, REG_REF, NONE");
     if (!(scale > 0.0 && scale <= 1.0))
         throw std::invalid_argument("threshold_scale must be in (0, 1]");
     if (g <= 0.0 || c <= 0.0)
         throw std::invalid_argument("g and c must be positive");
     regionRows_ = kRegion;
+    regionBits_ = 6;
+    rotShift_ = 3;
     misraK_ = 15;
     prngKeys_ = false;
     allowCeFastPeriod_ = false;
@@ -39,10 +41,13 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
     lastC_ = c;
     lastScale_ = scale;
     scheme_ = ours ? "OURS" : scheme;
+    mappingMode_ = ours ? "rot_xor" : "xor";
+    boundaryCoupling_ = ours;
     ceFeedback_ = ours && scheme != "OURS-CE";
-    scrubOn_ = scheme != "OURS-SCRUB";
+    scrubOn_ = (scheme != "OURS-SCRUB" && scheme != "NONE" && scheme != "REACT" &&
+                scheme != "REACT_B0" && scheme != "PARA" && scheme != "REG_REF");
     epochCorrupt_ = scheme == "OURS-EPOCH";
-    detector_ = scheme == "ADA" || (ours && scheme != "OURS-DET");
+    detector_ = scheme == "ADA" || scheme == "REG_REF" || (ours && scheme != "OURS-DET");
     recovery_ = scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" || ours;
     const double hc = kHcMin * scale;
     const double safe = hc / g;
@@ -53,12 +58,15 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
     // Alarm when a single-row count is strictly greater than E_det / 16.
     alarmAt_ = static_cast<unsigned>(std::floor(static_cast<double>(detect) * kFth));
     swaps_ = 0;
+    regRefCount_ = 0;
+    regRefRows_.clear();
     commands_ = 0;
     paraCommands_ = 0;
     paraSbCommands_ = 0;
     paraAbCommands_ = 0;
     rng_ = 0x9E3779B97F4A7C15ull;
     sawL2_ = false;
+    l2Exhausted_ = false;
     swapped_.assign(kRows, 0);
     spareOfLogical_.assign(kRows, -1);
     logicalOfSpare_.assign(kRows, -1);
@@ -101,6 +109,10 @@ void RegionMap::setGeometry(unsigned regionRows, unsigned misraK)
     if (misraK < 1u)
         throw std::invalid_argument("misraK must be >= 1");
     regionRows_ = regionRows;
+    regionBits_ = 0;
+    for (unsigned tmp = regionRows_; tmp > 1u; tmp >>= 1u)
+        regionBits_ += 1u;
+    rotShift_ = std::max(1u, regionBits_ / 2u);
     misraK_ = misraK;
     const double hc = kHcMin * lastScale_;
     const double safe = hc / lastG_;
@@ -115,10 +127,34 @@ void RegionMap::setGeometry(unsigned regionRows, unsigned misraK)
         filled_[bank] = 0;
 }
 
+void RegionMap::setMappingMode(const std::string& mode)
+{
+    if (mode != "xor" && mode != "rot_xor")
+        throw std::invalid_argument("mapping mode must be xor or rot_xor");
+    mappingMode_ = mode;
+}
+
+unsigned RegionMap::toU(unsigned offset) const
+{
+    if (mappingMode_ != "rot_xor")
+        return offset;
+    const unsigned mask = regionRows_ - 1u;
+    return ((offset << rotShift_) | (offset >> (regionBits_ - rotShift_))) & mask;
+}
+
+unsigned RegionMap::fromU(unsigned u) const
+{
+    if (mappingMode_ != "rot_xor")
+        return u;
+    const unsigned mask = regionRows_ - 1u;
+    return ((u >> rotShift_) | (u << (regionBits_ - rotShift_))) & mask;
+}
+
 unsigned RegionMap::keyed(const Region& region, unsigned offset) const
 {
+    const unsigned u = toU(offset);
     const unsigned key = region.migrated[offset] ? region.keyNew : region.keyOld;
-    return offset ^ key;
+    return u ^ key;
 }
 
 unsigned RegionMap::physical(unsigned logicalRow) const
@@ -193,16 +229,16 @@ void RegionMap::swapOnce(unsigned regionIndex, ReadDisturbanceModel* model)
     unsigned delta = region.keyOld ^ region.keyNew;
     if (delta == 0)
         delta = 1;
-    unsigned left = region.nextPair;
-    while (left < regionRows_ && (region.migrated[left] || left > (left ^ delta)))
-        left += 1;
-    if (left >= regionRows_)
+    unsigned uLeft = region.nextPair;
+    while (uLeft < regionRows_ && (region.migrated[fromU(uLeft)] || uLeft > (uLeft ^ delta)))
+        uLeft += 1;
+    if (uLeft >= regionRows_)
     {
-        left = 0;
-        while (left < regionRows_ && (region.migrated[left] || left > (left ^ delta)))
-            left += 1;
+        uLeft = 0;
+        while (uLeft < regionRows_ && (region.migrated[fromU(uLeft)] || uLeft > (uLeft ^ delta)))
+            uLeft += 1;
     }
-    if (left >= regionRows_)
+    if (uLeft >= regionRows_)
     {
         region.keyOld = region.keyNew;
         if (prngKeys_)
@@ -217,17 +253,19 @@ void RegionMap::swapOnce(unsigned regionIndex, ReadDisturbanceModel* model)
         delta = region.keyOld ^ region.keyNew;
         if (delta == 0)
             delta = 1;
-        left = 0;
+        uLeft = 0;
     }
-    const unsigned right = left ^ delta;
-    const unsigned source = regionIndex * regionRows_ + (left ^ region.keyOld);
-    const unsigned dest = regionIndex * regionRows_ + (right ^ region.keyOld);
+    const unsigned uRight = uLeft ^ delta;
+    const unsigned left = fromU(uLeft);
+    const unsigned right = fromU(uRight);
+    const unsigned source = regionIndex * regionRows_ + (uLeft ^ region.keyOld);
+    const unsigned dest = regionIndex * regionRows_ + (uRight ^ region.keyOld);
     if ((!logicalOfSpare_.empty() && source < logicalOfSpare_.size() && logicalOfSpare_[source] >= 0) ||
         (!logicalOfSpare_.empty() && dest < logicalOfSpare_.size() && logicalOfSpare_[dest] >= 0))
     {
         region.migrated[left] = 1;
         region.migrated[right] = 1;
-        region.nextPair = left + 1;
+        region.nextPair = uLeft + 1;
         return;
     }
     for (unsigned bank = 0; bank < kBanks; ++bank)
@@ -247,8 +285,30 @@ void RegionMap::swapOnce(unsigned regionIndex, ReadDisturbanceModel* model)
     }
     region.migrated[left] = 1;
     region.migrated[right] = 1;
-    region.nextPair = left + 1;
+    region.nextPair = uLeft + 1;
     swaps_ += 1;
+}
+
+void RegionMap::regRefreshOnce(unsigned regionIndex, ReadDisturbanceModel* model)
+{
+    Region& region = regions_.at(regionIndex);
+    const unsigned offset = region.nextPair % regionRows_;
+    const unsigned physRow = regionIndex * regionRows_ + offset;
+    if (model != nullptr)
+    {
+        for (unsigned bank = 0; bank < kBanks; ++bank)
+            model->noteRefresh(bank, physRow);
+    }
+    regRefRows_.push_back(physRow);
+    region.nextPair = (offset + 1u) % regionRows_;
+    regRefCount_ += 1;
+}
+
+std::vector<unsigned> RegionMap::takePendingRegRefRows()
+{
+    std::vector<unsigned> out;
+    out.swap(regRefRows_);
+    return out;
 }
 
 void RegionMap::observe(unsigned bank, unsigned row)
@@ -298,13 +358,24 @@ void RegionMap::settleWindows()
         }
         if (detector_ && hotRow >= 0 && hottest > alarmAt_)
         {
-            Region& region = regions_[regionOf(static_cast<unsigned>(hotRow))];
-            region.alarmed = true;
-            region.quiet = 0;
-            if (region.level == 0)
+            const unsigned hotRegion = regionOf(static_cast<unsigned>(hotRow));
+            auto escalateRegion = [&](unsigned targetRegion) {
+                Region& region = regions_[targetRegion];
+                region.alarmed = true;
+                region.quiet = 0;
+                if (region.level == 0)
+                {
+                    region.level = 1;
+                    transitions_.push_back(Transition{commands_, targetRegion, 0u, 1u});
+                }
+            };
+            escalateRegion(hotRegion);
+            if (boundaryCoupling_)
             {
-                region.level = 1;
-                transitions_.push_back(Transition{commands_, regionOf(static_cast<unsigned>(hotRow)), 0u, 1u});
+                if (hotRegion > 0u)
+                    escalateRegion(hotRegion - 1u);
+                if (hotRegion + 1u < regions_.size())
+                    escalateRegion(hotRegion + 1u);
             }
         }
         misra_[bank].assign(misraK_, Slot());
@@ -334,20 +405,18 @@ unsigned RegionMap::migrationSource(unsigned regionIndex) const
     unsigned delta = region.keyOld ^ region.keyNew;
     if (delta == 0)
         delta = 1;
-    unsigned left = region.nextPair;
-    while (left < regionRows_ && (region.migrated[left] || left > (left ^ delta)))
-        left += 1;
-    if (left >= regionRows_)
+    unsigned uLeft = region.nextPair;
+    while (uLeft < regionRows_ && (region.migrated[fromU(uLeft)] || uLeft > (uLeft ^ delta)))
+        uLeft += 1;
+    if (uLeft >= regionRows_)
     {
-        left = 0;
-        while (left < regionRows_ && (region.migrated[left] || left > (left ^ delta)))
-            left += 1;
+        uLeft = 0;
+        while (uLeft < regionRows_ && (region.migrated[fromU(uLeft)] || uLeft > (uLeft ^ delta)))
+            uLeft += 1;
     }
-    if (left >= regionRows_)
-        left = 0;
-    const unsigned right = left ^ delta;
-    const unsigned source = regionIndex * regionRows_ + (left ^ region.keyOld);
-    (void)right;
+    if (uLeft >= regionRows_)
+        uLeft = 0;
+    const unsigned source = regionIndex * regionRows_ + (uLeft ^ region.keyOld);
     return source;
 }
 
@@ -393,23 +462,58 @@ void RegionMap::noteCommand(unsigned row, const unsigned* banks, unsigned nBanks
         }
         return;
     }
-    Region& region = regions_[regionOf(row)];
-    const unsigned every = period(regionOf(row));
+    const unsigned regIdx = regionOf(row);
+    Region& region = regions_[regIdx];
+    const unsigned every = period(regIdx);
     if (every == 0)
         return;
     region.since += 1;
+    if (boundaryCoupling_)
+    {
+        const unsigned off = offsetOf(row);
+        if (off == 0u && regIdx > 0u && period(regIdx - 1u) > 0u)
+            regions_[regIdx - 1u].since += 1;
+        if (off + 1u == regionRows_ && regIdx + 1u < regions_.size() &&
+            period(regIdx + 1u) > 0u)
+            regions_[regIdx + 1u].since += 1;
+    }
     if (defer_)
         return;
-    while (region.since >= period(regionOf(row)))
+    auto doAction = [&](unsigned targetReg) {
+        if (scheme_ == "REG_REF")
+            regRefreshOnce(targetReg, model);
+        else
+            swapOnce(targetReg, model);
+    };
+    while (region.since >= period(regIdx))
     {
-        swapOnce(regionOf(row), model);
-        region.since -= period(regionOf(row));
+        doAction(regIdx);
+        region.since -= period(regIdx);
+    }
+    if (boundaryCoupling_)
+    {
+        if (regIdx > 0u && period(regIdx - 1u) > 0u)
+        {
+            while (regions_[regIdx - 1u].since >= period(regIdx - 1u))
+            {
+                doAction(regIdx - 1u);
+                regions_[regIdx - 1u].since -= period(regIdx - 1u);
+            }
+        }
+        if (regIdx + 1u < regions_.size() && period(regIdx + 1u) > 0u)
+        {
+            while (regions_[regIdx + 1u].since >= period(regIdx + 1u))
+            {
+                doAction(regIdx + 1u);
+                regions_[regIdx + 1u].since -= period(regIdx + 1u);
+            }
+        }
     }
 }
 
 void RegionMap::flush(ReadDisturbanceModel* model)
 {
-    if (scheme_ == "NONE" || scheme_ == "PARA" || scheme_ == "REACT")
+    if (scheme_ == "NONE" || scheme_ == "PARA" || scheme_ == "REACT" || scheme_ == "REACT_B0")
         return;
     for (unsigned region = 0; region < regions_.size(); ++region)
     {
@@ -418,7 +522,10 @@ void RegionMap::flush(ReadDisturbanceModel* model)
             continue;
         while (regions_[region].since >= every)
         {
-            swapOnce(region, model);
+            if (scheme_ == "REG_REF")
+                regRefreshOnce(region, model);
+            else
+                swapOnce(region, model);
             regions_[region].since -= every;
         }
     }
@@ -487,23 +594,36 @@ void RegionMap::noteCe(unsigned bank, unsigned physicalRow)
     region.quiet = 0;
     const bool again = physicalRow < swapped_.size() && swapped_[physicalRow] != 0 && region.level >= 1 &&
                        spareOfLogical_[owner] < 0;
-    if (again && spareUsed_[bank] < 16)
+    if (again)
     {
-        unsigned spare = (kRows - 16u) + spareUsed_[bank];
-        if (spare == physicalRow)
-            spare -= 16u;
-        spareOfLogical_[owner] = static_cast<int>(spare);
-        logicalOfSpare_[spare] = static_cast<int>(owner);
-        if (region.level != 2)
-            transitions_.push_back(Transition{commands_, regionOf(owner), region.level, 2u});
-        region.level = 2;
-        sawL2_ = true;
-        const unsigned nextSpare = spareUsed_[bank] + 1u;
-        for (unsigned one = 0; one < kBanks; ++one)
-            spareUsed_[one] = nextSpare;
-        if (scrub_ != nullptr)
+        if (spareUsed_[bank] < 16)
+        {
+            unsigned spare = (kRows - 16u) + spareUsed_[bank];
+            if (spare == physicalRow)
+                spare -= 16u;
+            spareOfLogical_[owner] = static_cast<int>(spare);
+            logicalOfSpare_[spare] = static_cast<int>(owner);
+            if (region.level != 2)
+                transitions_.push_back(Transition{commands_, regionOf(owner), region.level, 2u});
+            region.level = 2;
+            sawL2_ = true;
+            const unsigned nextSpare = spareUsed_[bank] + 1u;
             for (unsigned one = 0; one < kBanks; ++one)
-                scrub_(one, physicalRow, spare, scrubContext_);
+                spareUsed_[one] = nextSpare;
+            if (scrub_ != nullptr)
+                for (unsigned one = 0; one < kBanks; ++one)
+                    scrub_(one, physicalRow, spare, scrubContext_);
+            return;
+        }
+        // Fallback when L2 16-entry spare pool is exhausted: pin region in persistent L1
+        // and immediately release a fast swap-scrub cycle.
+        l2Exhausted_ = true;
+        region.level = 1;
+        region.alarmed = true;
+        region.quiet = 0;
+        const unsigned every = period(regionOf(owner));
+        if (every > 0 && region.since < every)
+            region.since = every;
         return;
     }
     if (region.level == 0)
@@ -513,10 +633,10 @@ void RegionMap::noteCe(unsigned bank, unsigned physicalRow)
         unsigned delta = region.keyOld ^ region.keyNew;
         if (delta == 0)
             delta = 1;
-        const unsigned ownerOff = offsetOf(owner);
-        const unsigned pairLeader = std::min(ownerOff, ownerOff ^ delta);
-        if (pairLeader < regionRows_ && !region.migrated[pairLeader])
-            region.nextPair = pairLeader;
+        const unsigned uOwner = toU(offsetOf(owner));
+        const unsigned uLeader = std::min(uOwner, uOwner ^ delta);
+        if (uLeader < regionRows_ && !region.migrated[fromU(uLeader)])
+            region.nextPair = uLeader;
         // The fast period is due now.  A cross-region hammer never increments
         // this region's counter, so the CE itself has to release the first swap.
         const unsigned every = period(regionOf(owner));

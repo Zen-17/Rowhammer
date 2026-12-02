@@ -36,6 +36,7 @@
 #include <string>
 
 #include "BusPacket.h"
+#include "Phase1Ecc.h"
 #include "Phase3Bridge.h"
 
 using namespace std;
@@ -89,7 +90,7 @@ unsigned Bank::mappedRow(const BusPacket* packet) const
 
 void Bank::read(BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
 {
-    if (busPacket != nullptr && busPacket->tag == "SWAP_MOV")
+    if (busPacket != nullptr && (busPacket->tag == "SWAP_MOV" || busPacket->tag == "REG_REF"))
         return;
     dataAccessCount_++;
     const unsigned row = mappedRow(busPacket);
@@ -150,14 +151,34 @@ void Bank::read(BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
         if (!phase1Storage_.contains(key))
             return;
         const Phase1EccResult result = phase1Storage_.readProtected(key);
+        uint64_t outWord = result.data;
+        bool suppressDetection = false;
+        if (onDieSecMode_ && result.status == Phase1EccStatus::UNCORRECTABLE)
+        {
+            if (result.syndrome != 0 && result.syndrome <= 71)
+            {
+                const auto& dataPos = Phase1Ecc::dataBitPositions();
+                for (unsigned idx = 0; idx < 64u; ++idx)
+                {
+                    if (dataPos[idx] == result.syndrome)
+                    {
+                        outWord ^= (uint64_t(1) << idx);
+                        break;
+                    }
+                }
+            }
+            onDieSecMiscorrects_++;
+            suppressDetection = true;
+        }
         if (deliver && (result.status == Phase1EccStatus::CLEAN ||
                         result.status == Phase1EccStatus::CORRECTED ||
                         result.status == Phase1EccStatus::UNCORRECTABLE))
         {
-            std::memcpy(&busPacket->data->u8Data_[cw * 8], &result.data, sizeof(result.data));
+            std::memcpy(&busPacket->data->u8Data_[cw * 8], &outWord, sizeof(outWord));
         }
-        if (result.status == Phase1EccStatus::CORRECTED ||
-            result.status == Phase1EccStatus::UNCORRECTABLE)
+        if (!suppressDetection &&
+            (result.status == Phase1EccStatus::CORRECTED ||
+             result.status == Phase1EccStatus::UNCORRECTABLE))
         {
             Phase1Detection detection;
             detection.detect_cycle = cycle;
@@ -197,14 +218,14 @@ void Bank::read(BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
                 static_cast<int>(Phase1PacketStatus::UNPROTECTED_FORMAT))
                 busPacket->phase1_status = Phase1PacketStatus::UNPROTECTED_FORMAT;
         }
-        if (result.status == Phase1EccStatus::UNCORRECTABLE)
+        if (!suppressDetection && result.status == Phase1EccStatus::UNCORRECTABLE)
             busPacket->phase1_status = Phase1PacketStatus::UNCORRECTABLE;
     }
 }
 
 void Bank::write(const BusPacket* busPacket, Phase1AccessType access, uint64_t cycle)
 {
-    if (busPacket != nullptr && busPacket->tag == "SWAP_MOV")
+    if (busPacket != nullptr && (busPacket->tag == "SWAP_MOV" || busPacket->tag == "REG_REF"))
         return;
     (void)cycle;
     dataAccessCount_++;

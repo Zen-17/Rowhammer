@@ -60,6 +60,14 @@ class Phase1ReportSink
     virtual void onUnprotectedFormat(const Phase1FormatEvent& event) = 0;
 };
 
+enum class Phase1EccReportMode
+{
+    HBM2_SECDED,
+    HBM3_SILENT_CE,
+    HBM3_ECS,
+    HBM3_ONDIE_SEC
+};
+
 // Coarse report queue.  It has no reference to runtime, golden output or fault
 // schedules.  The CSV contains only the public fields; detect_cycle remains
 // internal and is used only for latency accounting in the test harness.
@@ -78,15 +86,29 @@ class Phase1Reports : public Phase1ReportSink
     void tick(uint64_t cycle);
     void writeCsv(const std::string& path) const;
 
-    void setOnDieEccMode(bool enabled) { on_die_ecc_mode_ = enabled; }
-    bool onDieEccMode() const { return on_die_ecc_mode_; }
+    void setOnDieEccMode(bool enabled)
+    {
+        on_die_ecc_mode_ = enabled;
+        ecc_mode_ = enabled ? Phase1EccReportMode::HBM3_SILENT_CE
+                            : Phase1EccReportMode::HBM2_SECDED;
+    }
+    bool onDieEccMode() const { return ecc_mode_ != Phase1EccReportMode::HBM2_SECDED; }
+    void setEccReportMode(Phase1EccReportMode mode, unsigned ecsThreshold = 1u)
+    {
+        ecc_mode_ = mode;
+        on_die_ecc_mode_ = (mode != Phase1EccReportMode::HBM2_SECDED);
+        ecs_threshold_ = ecsThreshold < 1u ? 1u : ecsThreshold;
+    }
+    Phase1EccReportMode eccReportMode() const { return ecc_mode_; }
+    unsigned ecsThreshold() const { return ecs_threshold_; }
+    uint64_t ecsAlerts() const { return ecs_alerts_; }
     void setDeferCeHookToTick(bool enabled) { defer_ce_hook_ = enabled; }
     bool deferCeHookToTick() const { return defer_ce_hook_; }
     uint64_t onDieMaskedCe() const { return on_die_masked_ce_; }
 
     const std::vector<Phase1PublicReport>& reports() const { return reports_; }
     const std::vector<uint64_t>& reportLatencies() const { return latencies_; }
-    std::size_t pendingCount() const { return pending_.size(); }
+    std::size_t pendingCount() const { return pending_.size() + pending_ecs_.size(); }
     uint64_t internalDetections() const { return internal_detections_; }
     uint64_t internalCe() const { return internal_ce_; }
     uint64_t internalUe() const { return internal_ue_; }
@@ -128,6 +150,13 @@ class Phase1Reports : public Phase1ReportSink
     bool deliver_ue_ = true;
 
     std::deque<Pending> pending_;
+    struct PendingEcs
+    {
+        uint64_t ready_cycle = 0;
+        unsigned actual_bank = 0;
+        unsigned physical_row = 0;
+    };
+    std::deque<PendingEcs> pending_ecs_;
     std::vector<Phase1PublicReport> reports_;
     std::vector<uint64_t> latencies_;
     uint64_t next_service_cycle_ = 0;
@@ -144,6 +173,10 @@ class Phase1Reports : public Phase1ReportSink
     bool on_die_ecc_mode_ = false;
     bool defer_ce_hook_ = false;
     uint64_t on_die_masked_ce_ = 0;
+    uint64_t ecs_alerts_ = 0;
+    unsigned ecs_threshold_ = 1;
+    unsigned ecs_ce_counts_[16] = {};
+    Phase1EccReportMode ecc_mode_ = Phase1EccReportMode::HBM2_SECDED;
 };
 }  // namespace DRAMSim
 
