@@ -33,12 +33,15 @@ class RegionMap
     }
     void setMarginG(double g, double c, double scale);
     void setGeometry(unsigned regionRows, unsigned misraK);
+    void setDetectWindow(unsigned baseDetect);
     void setBoundaryCoupling(bool enabled) { boundaryCoupling_ = enabled; }
     bool boundaryCoupling() const { return boundaryCoupling_; }
     void setMappingMode(const std::string& mode);
     const std::string& mappingMode() const { return mappingMode_; }
     unsigned regionRows() const { return regionRows_; }
     unsigned misraK() const { return misraK_; }
+    unsigned detectWindow() const { return detect_; }
+    unsigned alarmAt() const { return alarmAt_; }
 
     unsigned physical(unsigned logicalRow) const;
     unsigned logical(unsigned physicalRow) const;
@@ -90,6 +93,7 @@ class RegionMap
 
     typedef void (*ScrubFn)(unsigned bank, unsigned source, unsigned dest, void* context);
     void setScrubber(ScrubFn function, void* context);
+    std::vector<unsigned> collectEpilogueScrubRows(ReadDisturbanceModel* model);
 
   private:
     struct Region
@@ -102,6 +106,9 @@ class RegionMap
         unsigned quiet = 0;
         uint64_t epoch = 0;
         bool alarmed = false;
+        bool dirty = false;
+        uint64_t actsSinceFullScrub = 0;
+        bool hadCe = false;
         std::vector<unsigned char> migrated;
     };
 
@@ -120,6 +127,7 @@ class RegionMap
     void regRefreshOnce(unsigned region, ReadDisturbanceModel* model);
     void observe(unsigned bank, unsigned row);
     void settleWindows();
+    void updateAlarmThreshold();
     uint64_t nextRandom();
 
     std::string scheme_ = "FIX";
@@ -127,11 +135,12 @@ class RegionMap
     unsigned regionRows_ = kRegion;
     unsigned regionBits_ = 6;
     unsigned rotShift_ = 3;
-    unsigned misraK_ = 15;
+    unsigned misraK_ = 31;
     unsigned r0_ = 1;
     unsigned r1_ = 1;
+    unsigned baseDetect_ = 1024;
     unsigned detect_ = 1024;
-    unsigned alarmAt_ = 64;
+    unsigned alarmAt_ = 32;
     uint64_t swaps_ = 0;
     uint64_t regRefCount_ = 0;
     uint64_t commands_ = 0;

@@ -188,7 +188,8 @@ struct ClosedLoopOptions
     std::string accessMode = "reuse";
     int repeats = 1;
     unsigned regionN = 64u;
-    unsigned mgK = 15u;
+    unsigned mgK = 31u;
+    unsigned detectWindow = 1024u;
     uint64_t reportDelay = 32ull;
     std::string reportGranularity = "page";
     std::string hcDist = "truncated_lognormal";
@@ -198,6 +199,8 @@ struct ClosedLoopOptions
     bool disableSwapScrub = false;
     bool corruptEpochMap = false;
     bool disableEpochCheck = false;
+    bool disableGate = false;
+    bool disableEpilogueScrub = false;
     bool hasMarginG = false;
     double marginG = 1.1;
     bool disableDetector = false;
@@ -260,7 +263,7 @@ struct ClosedLoopOptions
         if (disableSwapScrub)
             return false;
         if (scheme == "NONE" || scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" ||
-            scheme == "REG_REF" || scheme == "OURS-SCRUB")
+            scheme == "REG_REF" || scheme == "OURS-SCRUB" || scheme == "HYBRID_UNCOUPLED")
             return false;
         return true;
     }
@@ -278,14 +281,24 @@ struct ClosedLoopOptions
         if (disableDetector)
             return false;
         const bool isOurs = (scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0);
-        return scheme == "ADA" || scheme == "REG_REF" || (isOurs && scheme != "OURS-DET");
+        return scheme == "ADA" || scheme == "REG_REF" || scheme == "HYBRID_UNCOUPLED" ||
+               (isOurs && scheme != "OURS-DET");
     }
 
     bool effectiveEpochCheck() const
     {
-        if (disableEpochCheck || scheme == "OURS-EPOCH")
+        if (disableEpochCheck || scheme == "OURS-EPOCH" || scheme == "HYBRID_UNCOUPLED")
             return false;
         return true;
+    }
+
+    bool effectiveGate() const { return !disableGate && scheme != "OURS-NOGATE"; }
+
+    bool effectiveEpilogueScrub() const
+    {
+        if (disableEpilogueScrub || !effectiveScrub())
+            return false;
+        return scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0;
     }
 };
 
@@ -299,7 +312,8 @@ void validateOptions(const ClosedLoopOptions& opts)
         opts.scheme == "PARA" || opts.scheme == "REG_REF" || opts.scheme == "FIX" ||
         opts.scheme == "ADA" || opts.scheme == "OURS" || opts.scheme == "OURS-CE" ||
         opts.scheme == "OURS-SCRUB" || opts.scheme == "OURS-EPOCH" ||
-        opts.scheme == "OURS-G1.5" || opts.scheme == "OURS-DET";
+        opts.scheme == "OURS-G1.5" || opts.scheme == "OURS-DET" ||
+        opts.scheme == "OURS-NOGATE" || opts.scheme == "HYBRID_UNCOUPLED";
     if (!validScheme)
         throw std::invalid_argument("unsupported scheme: " + opts.scheme);
     if (opts.attack != "NO_ATK" && opts.attack != "A1" && opts.attack != "A2" &&
@@ -333,6 +347,8 @@ void validateOptions(const ClosedLoopOptions& opts)
         throw std::invalid_argument("unsupported hc-dist: " + opts.hcDist);
     if (opts.regionN == 0u || opts.mgK == 0u)
         throw std::invalid_argument("region-n and mg-k must be positive");
+    if (opts.detectWindow < 64u)
+        throw std::invalid_argument("detect-window must be >= 64");
     if (opts.vrdMax < 1.0)
         throw std::invalid_argument("vrd-max must be >= 1.0");
 }
@@ -358,7 +374,9 @@ ClosedLoopOptions parseClosedLoopOptions()
     opts.accessMode = envOr("PHASE3_ACCESS", "reuse");
     opts.repeats = std::atoi(envOr("PHASE3_REPEAT", "1").c_str());
     opts.regionN = static_cast<unsigned>(std::strtoul(envOr("PHASE3_REGION_N", "64").c_str(), nullptr, 10));
-    opts.mgK = static_cast<unsigned>(std::strtoul(envOr("PHASE3_MG_K", "15").c_str(), nullptr, 10));
+    opts.mgK = static_cast<unsigned>(std::strtoul(envOr("PHASE3_MG_K", "31").c_str(), nullptr, 10));
+    opts.detectWindow =
+        static_cast<unsigned>(std::strtoul(envOr("PHASE3_DETECT_WINDOW", "1024").c_str(), nullptr, 10));
     opts.reportDelay = std::strtoull(envOr("PHASE3_REPORT_DELAY", "32").c_str(), nullptr, 10);
     opts.reportGranularity = envOr("PHASE3_REPORT_GRANULARITY", "page");
     opts.hcDist = envOr("PHASE3_HC_DIST", "truncated_lognormal");
@@ -368,6 +386,8 @@ ClosedLoopOptions parseClosedLoopOptions()
     opts.disableSwapScrub = envFlag("PHASE3_DISABLE_SWAP_SCRUB");
     opts.corruptEpochMap = envFlag("PHASE3_CORRUPT_EPOCH_MAP");
     opts.disableEpochCheck = envFlag("PHASE3_DISABLE_EPOCH_CHECK");
+    opts.disableGate = envFlag("PHASE3_DISABLE_GATE");
+    opts.disableEpilogueScrub = envFlag("PHASE3_DISABLE_EPILOGUE_SCRUB");
     opts.disableDetector = envFlag("PHASE3_DISABLE_DETECTOR");
     opts.disableBoundaryCoupling = envFlag("PHASE3_DISABLE_BOUNDARY_COUPLING");
     const std::string envMargin = envOr("PHASE3_MARGIN_G", "");
@@ -435,6 +455,9 @@ ClosedLoopOptions parseClosedLoopOptions()
             opts.regionN = static_cast<unsigned>(std::strtoul(needValue().c_str(), nullptr, 10));
         else if (flag == "--mg-k")
             opts.mgK = static_cast<unsigned>(std::strtoul(needValue().c_str(), nullptr, 10));
+        else if (flag == "--detect-window")
+            opts.detectWindow =
+                static_cast<unsigned>(std::strtoul(needValue().c_str(), nullptr, 10));
         else if (flag == "--report-delay")
             opts.reportDelay = std::strtoull(needValue().c_str(), nullptr, 10);
         else if (flag == "--report-granularity")
@@ -453,6 +476,10 @@ ClosedLoopOptions parseClosedLoopOptions()
             opts.corruptEpochMap = true;
         else if (flag == "--disable-epoch-check")
             opts.disableEpochCheck = true;
+        else if (flag == "--disable-gate")
+            opts.disableGate = true;
+        else if (flag == "--disable-epilogue-scrub")
+            opts.disableEpilogueScrub = true;
         else if (flag == "--margin-g")
         {
             opts.hasMarginG = true;
@@ -551,7 +578,9 @@ struct LiveSwapContext
     ReadDisturbanceModel* model = nullptr;
     RegionMap* region = nullptr;
     std::vector<std::pair<unsigned, unsigned>>* moves = nullptr;
+    DRAMSim::Phase1ReportSink* reportSink = nullptr;
     bool swapScrub = true;
+    bool readScrub = false;
     unsigned numCols = 32u;
 };
 
@@ -577,13 +606,40 @@ void scrubLive(unsigned bank, unsigned source, unsigned dest, void* context)
     LiveSwapContext* live = static_cast<LiveSwapContext*>(context);
     if (live == nullptr)
         return;
+    if (source == dest)
+    {
+        if (live->swapScrub && live->rank != nullptr && bank < live->rank->banks.size())
+        {
+            DRAMSim::Bank& bankObj = live->rank->banks[bank];
+            if (live->model != nullptr)
+                releaseScrubbedCodewords(bankObj, live->model, bank, source, live->numCols);
+            const bool wasOnDieSec = bankObj.onDieSecMode();
+            if (wasOnDieSec)
+                bankObj.setOnDieSecMode(false);
+            if (live->reportSink != nullptr)
+                bankObj.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, nullptr);
+            bankObj.setPhase1Scrub(true);
+            DRAMSim::BurstType scratch;
+            for (unsigned col = 0; col < live->numCols; ++col)
+            {
+                DRAMSim::BusPacket rd(DRAMSim::READ, 0, col, source, 0, 0, &scratch, std::cout);
+                rd.tag = "EPILOGUE_SCRUB";
+                bankObj.read(&rd, DRAMSim::Phase1AccessType::HOST, 0);
+            }
+            bankObj.setPhase1Scrub(live->readScrub);
+            if (live->reportSink != nullptr)
+                bankObj.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, live->reportSink);
+            if (wasOnDieSec)
+                bankObj.setOnDieSecMode(true);
+        }
+        return;
+    }
     if (live->rank != nullptr && bank < live->rank->banks.size())
     {
         if (live->swapScrub && live->model != nullptr)
         {
             releaseScrubbedCodewords(live->rank->banks[bank], live->model, bank, source, live->numCols);
-            if (dest != source)
-                releaseScrubbedCodewords(live->rank->banks[bank], live->model, bank, dest, live->numCols);
+            releaseScrubbedCodewords(live->rank->banks[bank], live->model, bank, dest, live->numCols);
         }
         live->rank->banks[bank].exchangeRows(source, dest);
     }
@@ -715,6 +771,9 @@ struct ClosedLoopSession
     uint64_t billedParaAb = 0;
     uint64_t regRefCycles = 0;
     uint64_t regRefBankActs = 0;
+    uint64_t epilogueScrubRows = 0;
+    uint64_t epilogueScrubCycles = 0;
+    uint64_t epilogueScrubBankActs = 0;
 
     ClosedLoopSession(const std::string& deviceIni, const std::string& systemIni,
                       const std::string& outDir, const ClosedLoopOptions& opts)
@@ -746,8 +805,10 @@ struct ClosedLoopSession
         const double g = opts.effectiveMarginG();
         region.configure(opts.scheme, g, effectiveC, opts.scale);
         region.setSeed(opts.seed);
-        if (opts.regionN != 64u || opts.mgK != 15u)
+        if (opts.regionN != 64u || opts.mgK != 31u)
             region.setGeometry(opts.regionN, opts.mgK);
+        if (opts.detectWindow != 1024u)
+            region.setDetectWindow(opts.detectWindow);
         if (opts.hasMarginG || swapMode == "pim")
             region.setMarginG(g, effectiveC, opts.scale);
         region.setMappingMode(opts.effectiveMappingMode());
@@ -1058,6 +1119,39 @@ struct ClosedLoopSession
         regRefBankActs += static_cast<uint64_t>(rows.size()) * 16ull;
     }
 
+    void billEpilogueScrub(const std::vector<unsigned>& rows, uint64_t& cycles)
+    {
+        if (rows.empty())
+            return;
+        ObserverDetacher guard(&observer, &model, &region);
+        DRAMSim::BurstType scratchBurst;
+        uint64_t added = 0;
+        uint64_t queuedRows = 0;
+        for (const unsigned rawRow : rows)
+        {
+            const unsigned row = std::min<unsigned>(rawRow, 8191u);
+            for (unsigned bg = 0; bg < 4u; ++bg)
+            {
+                for (unsigned sub = 0; sub < 4u; ++sub)
+                {
+                    const unsigned bank = bg * 4u + sub;
+                    feeder->addTransaction(
+                        false, codec.encode(DRAMSim::Phase1AddrTuple{0, 0, bank, row, 0}),
+                        "EPILOGUE_SCRUB", &scratchBurst);
+                }
+            }
+            queuedRows += 1;
+            if (queuedRows % 8ull == 0ull)
+                added += drain(*feeder, 16000000ull);
+        }
+        if (queuedRows % 8ull != 0ull)
+            added += drain(*feeder, 16000000ull);
+        cycles += added;
+        epilogueScrubCycles += added;
+        epilogueScrubRows += static_cast<uint64_t>(rows.size());
+        epilogueScrubBankActs += static_cast<uint64_t>(rows.size()) * 16ull;
+    }
+
     void flushSwaps(uint64_t& cycles)
     {
         region.flush(&model);
@@ -1194,6 +1288,9 @@ struct ClosedLoopResult
     uint64_t regRefCount = 0;
     uint64_t regRefCycles = 0;
     uint64_t regRefBankActs = 0;
+    uint64_t epilogueScrubRows = 0;
+    uint64_t epilogueScrubCycles = 0;
+    uint64_t epilogueScrubBankActs = 0;
     uint64_t ecsAlerts = 0;
     uint64_t onDieSecMiscorrects = 0;
     uint64_t totalBankActs = 0;
@@ -1224,6 +1321,8 @@ struct ClosedLoopResult
     bool erroneousCommit = false;
     bool refused = false;
     bool directInject = false;
+    unsigned replayAttempts = 0u;
+    unsigned nestedFaults = 0u;
 };
 
 uint64_t computeAttackBudget(const ClosedLoopOptions& opts)
@@ -1509,6 +1608,8 @@ struct DirectInjectSpec
     unsigned bit1 = 15;
     bool triggerPreAddSwap = false;
     bool dropCheckpoint = false;
+    bool nestedReplayUe = false;
+    unsigned nestedReplayCount = 1u;
 };
 
 void populateTelemetry(const ClosedLoopSession& session, ClosedLoopResult& result)
@@ -1526,6 +1627,9 @@ void populateTelemetry(const ClosedLoopSession& session, ClosedLoopResult& resul
     result.regRefCount = session.region.regRefCount();
     result.regRefCycles = session.regRefCycles;
     result.regRefBankActs = session.regRefBankActs;
+    result.epilogueScrubRows = session.epilogueScrubRows;
+    result.epilogueScrubCycles = session.epilogueScrubCycles;
+    result.epilogueScrubBankActs = session.epilogueScrubBankActs;
     result.totalBankActs = session.model.activateCount();
     result.cEffective = session.effectiveC;
     result.r0 = session.region.r0();
@@ -1705,6 +1809,8 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
 
         const bool readScrub = session.scrub && (effEcc == "HBM2_SECDED");
         const bool onDieSec = (effEcc == "HBM3_ONDIE_SEC");
+        session.live.readScrub = readScrub;
+        session.live.reportSink = &reports;
         for (DRAMSim::Bank& bank : session.rank->banks)
         {
             bank.setPhase1(DRAMSim::Phase1Profile::LOCAL_VISIBLE, &reports);
@@ -1985,183 +2091,270 @@ ClosedLoopResult runClosedLoopInternal(const ClosedLoopOptions& opts,
         result.computeErrors = countBurstDiff(beforeRecovery, expected);
         result.visibleBits = countBurstBits(beforeRecovery, expected);
 
-        phase2::Gate gate;
-        std::vector<phase2::DataRef> resultRefs;
-        resultRefs.reserve(tiles);
-        for (unsigned tile = 0; tile < tiles; ++tile)
+        if (!opts.effectiveGate())
         {
-            const uint64_t ver = ledger.currentVersion(resultOperand, tile);
-            const phase2::DataRef ref{resultOperand, tile, ver};
-            gate.hold(ref);
-            resultRefs.push_back(ref);
-        }
-        for (unsigned rowOff = 0; rowOff < rowsPerOperand; ++rowOff)
-        {
-            const unsigned repTile = (rowOff * 4u < tiles) ? (rowOff * 4u) : 0u;
-            phase3BindPublication(result.scoreRow + rowOff, &gate, resultOperand, repTile,
-                                  ledger.currentVersion(resultOperand, repTile));
-        }
-
-        phase2::EngineConfig config;
-        config.policy = phase2::Policy::B2_CLASS_AWARE;
-        config.window_mode = phase2::WindowMode::AUTO;
-        config.delta_cycles = 1;
-        phase2::CheckpointView view;
-        if (injectSpec != nullptr && injectSpec->dropCheckpoint)
-            view.setAbsent(0, 0);
-        phase2::RecoveryEngine engine;
-
-        std::set<std::pair<uint16_t, uint32_t>> restoreSet;
-        std::set<std::pair<uint16_t, uint32_t>> replayTileSet;
-        std::vector<phase2::DataRef> poisonRefs;
-        bool poison = false;
-        bool partialEscape = false;
-
-        if (opts.scheme == "REACT_B0")
-        {
-            if (!reports.reports().empty())
-            {
-                result.recovery = "BASELINE_B0";
-                for (const auto& input : inputs)
-                {
-                    for (unsigned tile = 0; tile < tiles; ++tile)
-                        restoreSet.insert(std::make_pair(input.first, tile));
-                }
-                for (const KernelDesc& one : chain)
-                {
-                    for (unsigned tile = 0; tile < tiles; ++tile)
-                        replayTileSet.insert(std::make_pair(one.index, tile));
-                }
-            }
-        }
-        else if (session.region.recoveryEnabled())
-        {
-            for (const Phase1PublicReport& report : reports.reports())
-            {
-                if (report.error_class != "UE")
-                    continue;
-                const phase2::Decision decision = engine.analyze(
-                    report, completedAt, config, ledger, gate, view, reports.overflow(), session.codec);
-                result.recovery = phase2::p2StatusName(decision.status);
-                if (decision.status == phase2::P2Status::STALE_EPOCH ||
-                    (!session.epochCheck && decision.status == phase2::P2Status::SOURCE_REPAIRED_ONLY))
-                    result.misrecovered += 1;
-                if (decision.status == phase2::P2Status::STALE_EPOCH)
-                    continue;
-                if (decision.status == phase2::P2Status::OUTSIDE_WINDOW_NO_TRUSTED_INPUT)
-                {
-                    const phase2::ExecutionPlan plan =
-                        engine.planExecution(decision, ledger, &config, &gate);
-                    poisonRefs.insert(poisonRefs.end(), plan.poison_outputs.begin(),
-                                      plan.poison_outputs.end());
-                    poison = true;
-                    break;
-                }
-                if (decision.status == phase2::P2Status::PARTIAL_WITH_ESCAPE)
-                    partialEscape = true;
-                for (const phase2::DataRef& ref : decision.restore_list)
-                {
-                    if (ref.version == 0)
-                        restoreSet.insert(std::make_pair(ref.operand, ref.tile));
-                }
-                for (const phase2::Run& run : decision.replay_runs)
-                {
-                    const uint32_t count = (run.tile_count == 0u) ? 1u : run.tile_count;
-                    for (uint32_t t = 0; t < count; ++t)
-                        replayTileSet.insert(std::make_pair(run.kernel_idx, run.tile_begin + t));
-                }
-            }
-        }
-
-        if (poison)
-        {
-            if (poisonRefs.empty())
-                poisonRefs = resultRefs;
-            gate.poison(poisonRefs);
-            result.withheld = true;
-            result.recoveryFailed = true;
-            result.refused = true;
-            result.bitExact = true;
+            result.committedMismatch = result.computeErrors;
+            result.bitExact = (result.committedMismatch == 0u);
+            result.erroneousCommit = !result.bitExact;
+            result.recovery = (reports.internalUe() > 0 ? "NOGATE_BYPASS" : "NONE");
         }
         else
         {
-            for (const auto& item : restoreSet)
+            phase2::Gate gate;
+            std::vector<phase2::DataRef> resultRefs;
+            resultRefs.reserve(tiles);
+            for (unsigned tile = 0; tile < tiles; ++tile)
             {
-                if (item.second < 64u)
-                    result.restoredMask |= (1ull << item.second);
-                const std::vector<BurstType>* tileVec = store.tile(item.first, item.second);
-                if (tileVec == nullptr)
-                    throw std::runtime_error("recovery requested absent checkpoint tile");
-                const unsigned row = ledger.baseRow(item.first) + phase2::tileRowOffset(item.second);
-                const unsigned col = phase2::tileFirstColumn(item.second);
-                preloadRow(*session.kernel, *tileVec, row, col);
-                releaseTileCodewords(session, row, col);
-                result.restoredTiles += 1;
+                const uint64_t ver = ledger.currentVersion(resultOperand, tile);
+                const phase2::DataRef ref{resultOperand, tile, ver};
+                gate.hold(ref);
+                resultRefs.push_back(ref);
             }
-            if (result.restoredTiles > 0)
-                result.cycles += drainReports(*session.feeder, reports, 8000000ull);
-
-            // Coalesce deduplicated (kernel_idx, tile) into contiguous runs.
-            std::vector<phase2::Run> runs;
-            for (const auto& kt : replayTileSet)
+            for (unsigned rowOff = 0; rowOff < rowsPerOperand; ++rowOff)
             {
-                if (!runs.empty() && runs.back().kernel_idx == kt.first &&
-                    runs.back().tile_begin + runs.back().tile_count == kt.second)
+                const unsigned repTile = (rowOff * 4u < tiles) ? (rowOff * 4u) : 0u;
+                phase3BindPublication(result.scoreRow + rowOff, &gate, resultOperand, repTile,
+                                      ledger.currentVersion(resultOperand, repTile));
+            }
+
+            phase2::EngineConfig config;
+            config.policy = phase2::Policy::B2_CLASS_AWARE;
+            config.window_mode = phase2::WindowMode::AUTO;
+            config.delta_cycles = 1;
+            phase2::CheckpointView view;
+            if (injectSpec != nullptr && injectSpec->dropCheckpoint)
+                view.setAbsent(0, 0);
+            phase2::RecoveryEngine engine;
+
+            std::vector<phase2::DataRef> poisonRefs;
+            bool poison = false;
+            bool partialEscape = false;
+            const unsigned kMaxReplayRetries = 2u;
+            size_t processedReports = 0u;
+
+            for (unsigned attempt = 0u; attempt <= kMaxReplayRetries; ++attempt)
+            {
+                std::set<std::pair<uint16_t, uint32_t>> restoreSet;
+                std::set<std::pair<uint16_t, uint32_t>> replayTileSet;
+                bool newUeArrived = false;
+                const std::vector<Phase1PublicReport>& allReports = reports.reports();
+
+                if (opts.scheme == "REACT_B0")
                 {
-                    runs.back().tile_count += 1u;
+                    if (processedReports < allReports.size())
+                    {
+                        for (size_t idx = processedReports; idx < allReports.size(); ++idx)
+                        {
+                            if (allReports[idx].error_class == "UE")
+                                newUeArrived = true;
+                        }
+                        processedReports = allReports.size();
+                        if (attempt == 0u || newUeArrived)
+                        {
+                            result.recovery = "BASELINE_B0";
+                            for (const auto& input : inputs)
+                            {
+                                for (unsigned tile = 0; tile < tiles; ++tile)
+                                    restoreSet.insert(std::make_pair(input.first, tile));
+                            }
+                            for (const KernelDesc& one : chain)
+                            {
+                                for (unsigned tile = 0; tile < tiles; ++tile)
+                                    replayTileSet.insert(std::make_pair(one.index, tile));
+                            }
+                        }
+                    }
+                }
+                else if (session.region.recoveryEnabled())
+                {
+                    for (size_t idx = processedReports; idx < allReports.size(); ++idx)
+                    {
+                        const Phase1PublicReport& report = allReports[idx];
+                        if (report.error_class != "UE")
+                            continue;
+                        newUeArrived = true;
+                        const phase2::Decision decision = engine.analyze(
+                            report, completedAt, config, ledger, gate, view, reports.overflow(),
+                            session.codec);
+                        result.recovery = phase2::p2StatusName(decision.status);
+                        if (decision.status == phase2::P2Status::STALE_EPOCH ||
+                            (!session.epochCheck &&
+                             decision.status == phase2::P2Status::SOURCE_REPAIRED_ONLY))
+                            result.misrecovered += 1;
+                        if (decision.status == phase2::P2Status::STALE_EPOCH)
+                            continue;
+                        if (decision.status == phase2::P2Status::OUTSIDE_WINDOW_NO_TRUSTED_INPUT)
+                        {
+                            const phase2::ExecutionPlan plan =
+                                engine.planExecution(decision, ledger, &config, &gate);
+                            poisonRefs.insert(poisonRefs.end(), plan.poison_outputs.begin(),
+                                              plan.poison_outputs.end());
+                            poison = true;
+                            break;
+                        }
+                        if (decision.status == phase2::P2Status::PARTIAL_WITH_ESCAPE)
+                            partialEscape = true;
+                        for (const phase2::DataRef& ref : decision.restore_list)
+                        {
+                            if (ref.version == 0)
+                                restoreSet.insert(std::make_pair(ref.operand, ref.tile));
+                        }
+                        for (const phase2::Run& run : decision.replay_runs)
+                        {
+                            const uint32_t count = (run.tile_count == 0u) ? 1u : run.tile_count;
+                            for (uint32_t t = 0; t < count; ++t)
+                                replayTileSet.insert(
+                                    std::make_pair(run.kernel_idx, run.tile_begin + t));
+                        }
+                    }
+                    processedReports = allReports.size();
+                }
+
+                if (attempt > 0u && newUeArrived)
+                    result.nestedFaults += 1;
+
+                if (poison)
+                    break;
+
+                const bool needsRecovery = !restoreSet.empty() || !replayTileSet.empty();
+                if (!needsRecovery)
+                    break;
+
+                if (attempt == kMaxReplayRetries)
+                {
+                    poison = true;
+                    result.recovery = "NESTED_REPLAY_EXHAUSTED";
+                    break;
+                }
+
+                uint64_t attemptRestored = 0;
+                for (const auto& item : restoreSet)
+                {
+                    if (item.second < 64u)
+                        result.restoredMask |= (1ull << item.second);
+                    const std::vector<BurstType>* tileVec = store.tile(item.first, item.second);
+                    if (tileVec == nullptr)
+                        throw std::runtime_error("recovery requested absent checkpoint tile");
+                    const unsigned row =
+                        ledger.baseRow(item.first) + phase2::tileRowOffset(item.second);
+                    const unsigned col = phase2::tileFirstColumn(item.second);
+                    preloadRow(*session.kernel, *tileVec, row, col);
+                    releaseTileCodewords(session, row, col);
+                    result.restoredTiles += 1;
+                    attemptRestored += 1;
+                }
+                if (attemptRestored > 0)
+                    result.cycles += drainReports(*session.feeder, reports, 8000000ull);
+
+                // Coalesce deduplicated (kernel_idx, tile) into contiguous runs.
+                std::vector<phase2::Run> runs;
+                for (const auto& kt : replayTileSet)
+                {
+                    if (!runs.empty() && runs.back().kernel_idx == kt.first &&
+                        runs.back().tile_begin + runs.back().tile_count == kt.second)
+                    {
+                        runs.back().tile_count += 1u;
+                    }
+                    else
+                    {
+                        phase2::Run run;
+                        run.job_id = 1u;
+                        run.kernel_idx = kt.first;
+                        run.tile_begin = kt.second;
+                        run.tile_count = 1u;
+                        runs.push_back(run);
+                    }
+                }
+
+                if (injectSpec != nullptr && injectSpec->nestedReplayUe &&
+                    attempt < injectSpec->nestedReplayCount && !runs.empty())
+                {
+                    const unsigned targetLogical =
+                        injectSpec->enabled ? injectSpec->logicalRow : result.attackRow;
+                    const unsigned phys = session.region.physical(targetLogical);
+                    const unsigned bitBase = injectSpec->codeword * 64u;
+                    const unsigned b0 = injectSpec->bit0;
+                    const unsigned b1 =
+                        (injectSpec->bit1 != b0) ? injectSpec->bit1 : ((b0 + 1u) % 64u);
+                    session.rank->banks[0].injectRawDataBit(phys, injectSpec->burstColumn,
+                                                            bitBase + b0);
+                    session.rank->banks[0].injectRawDataBit(phys, injectSpec->burstColumn,
+                                                            bitBase + b1);
+                }
+
+                bool replayedThisAttempt = false;
+                if (opts.scheme == "REACT_B0" && !replayTileSet.empty() && opts.workload == "DEC")
+                {
+                    phase3GemvRowBias = 0;
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        const size_t pendingBefore = session.feeder->pendingCount();
+                        session.kernel->executeGemv(&gemvWeight, &gemvInput, false);
+                        result.replayPimItems += session.feeder->pendingCount() - pendingBefore;
+                    }
+                    result.replayed = true;
+                    replayedThisAttempt = true;
+                }
+                for (const phase2::Run& run : runs)
+                {
+                    const KernelDesc* kernel = nullptr;
+                    for (const KernelDesc& one : chain)
+                    {
+                        if (one.index == run.kernel_idx)
+                            kernel = &one;
+                    }
+                    if (kernel == nullptr)
+                        throw std::runtime_error("recovery plan names unknown kernel");
+                    const int count = static_cast<int>(run.tile_count == 0u ? 1u : run.tile_count);
+                    const size_t pendingBefore = session.feeder->pendingCount();
+                    session.kernel->executeEltwiseTiles(kernel->type,
+                                                        static_cast<int>(run.tile_begin), count,
+                                                        kernel->input0, kernel->output,
+                                                        kernel->input1);
+                    result.replayPimItems += session.feeder->pendingCount() - pendingBefore;
+                    result.replayed = true;
+                    replayedThisAttempt = true;
+                }
+                if (replayedThisAttempt)
+                {
+                    result.replayAttempts += 1;
+                    result.cycles += drainReports(*session.feeder, reports, 8000000ull);
+                    session.flushSwaps(result.cycles);
                 }
                 else
                 {
-                    phase2::Run run;
-                    run.job_id = 1u;
-                    run.kernel_idx = kt.first;
-                    run.tile_begin = kt.second;
-                    run.tile_count = 1u;
-                    runs.push_back(run);
+                    break;
                 }
             }
-            if (opts.scheme == "REACT_B0" && !replayTileSet.empty() && opts.workload == "DEC")
+
+            if (poison)
             {
-                phase3GemvRowBias = 0;
-                for (int r = 0; r < 3; ++r)
+                if (poisonRefs.empty())
+                    poisonRefs = resultRefs;
+                gate.poison(poisonRefs);
+                result.withheld = true;
+                result.recoveryFailed = true;
+                result.refused = true;
+                result.bitExact = true;
+                result.erroneousCommit = false;
+            }
+            else
+            {
+                if (opts.effectiveEpilogueScrub())
                 {
-                    const size_t pendingBefore = session.feeder->pendingCount();
-                    session.kernel->executeGemv(&gemvWeight, &gemvInput, false);
-                    result.replayPimItems += session.feeder->pendingCount() - pendingBefore;
+                    const std::vector<unsigned> epilogueRows =
+                        session.region.collectEpilogueScrubRows(&session.model);
+                    session.billEpilogueScrub(epilogueRows, result.cycles);
                 }
-                result.replayed = true;
+                for (const phase2::DataRef& ref : resultRefs)
+                    gate.publish(ref, session.feeder->currentClockCycle);
+                const std::vector<BurstType> committed =
+                    readRow(session, reports, result.scoreRow, bursts, result.cycles);
+                result.hostTx += bursts;
+                result.committedMismatch = countBurstDiff(committed, expected);
+                result.bitExact = (result.committedMismatch == 0u);
+                result.erroneousCommit = !result.bitExact || (partialEscape && !result.bitExact);
             }
-            for (const phase2::Run& run : runs)
-            {
-                const KernelDesc* kernel = nullptr;
-                for (const KernelDesc& one : chain)
-                {
-                    if (one.index == run.kernel_idx)
-                        kernel = &one;
-                }
-                if (kernel == nullptr)
-                    throw std::runtime_error("recovery plan names unknown kernel");
-                const int count = static_cast<int>(run.tile_count == 0u ? 1u : run.tile_count);
-                const size_t pendingBefore = session.feeder->pendingCount();
-                session.kernel->executeEltwiseTiles(kernel->type, static_cast<int>(run.tile_begin),
-                                                    count, kernel->input0, kernel->output,
-                                                    kernel->input1);
-                result.replayPimItems += session.feeder->pendingCount() - pendingBefore;
-                result.replayed = true;
-            }
-            if (result.replayed)
-            {
-                result.cycles += drainReports(*session.feeder, reports, 8000000ull);
-                session.flushSwaps(result.cycles);
-            }
-            for (const phase2::DataRef& ref : resultRefs)
-                gate.publish(ref, session.feeder->currentClockCycle);
-            const std::vector<BurstType> committed =
-                readRow(session, reports, result.scoreRow, bursts, result.cycles);
-            result.hostTx += bursts;
-            result.committedMismatch = countBurstDiff(committed, expected);
-            result.bitExact = (result.committedMismatch == 0u);
-            result.erroneousCommit = !result.bitExact || (partialEscape && !result.bitExact);
         }
 
         for (const DRAMSim::Bank& bank : session.rank->banks)
@@ -2222,7 +2415,8 @@ std::string resultToJson(const ClosedLoopOptions& opts, const ClosedLoopResult& 
             : 0.0;
     std::ostringstream json;
     json << std::setprecision(10)
-         << "{\"workload\":\"" << opts.workload << "\""
+         << "{\"schema_version\":\"m4_p0_v2\""
+         << ",\"workload\":\"" << opts.workload << "\""
          << ",\"scheme\":\"" << opts.scheme << "\""
          << ",\"attack\":\"" << opts.attack << "\""
          << ",\"scale\":" << opts.scale
@@ -2291,6 +2485,14 @@ std::string resultToJson(const ClosedLoopOptions& opts, const ClosedLoopResult& 
          << ",\"gen_mode\":\"" << opts.genMode << "\""
          << ",\"region_n\":" << opts.regionN
          << ",\"mg_k\":" << opts.mgK
+         << ",\"detect_window\":" << opts.detectWindow
+         << ",\"gate_enabled\":" << (opts.effectiveGate() ? "true" : "false")
+         << ",\"epilogue_scrub_enabled\":" << (opts.effectiveEpilogueScrub() ? "true" : "false")
+         << ",\"epilogue_scrub_rows\":" << result.epilogueScrubRows
+         << ",\"epilogue_scrub_cycles\":" << result.epilogueScrubCycles
+         << ",\"epilogue_scrub_bank_acts\":" << result.epilogueScrubBankActs
+         << ",\"replay_attempts\":" << result.replayAttempts
+         << ",\"nested_faults\":" << result.nestedFaults
          << ",\"report_delay\":" << opts.reportDelay
          << ",\"report_granularity\":\"" << opts.reportGranularity << "\""
          << ",\"hc_dist\":\"" << opts.hcDist << "\""
@@ -2703,6 +2905,107 @@ TEST(Phase3ClosedLoop, UnitMechanisms)
         const DRAMSim::Phase1StorageKey k64{0, 0, 0, 64, 0, 0};
         EXPECT_EQ(DRAMSim::Phase1EccStatus::CORRECTED,
                   regSess.rank->banks[0].phase1Storage().readProtected(k64).status);
+    }
+
+    // 11. P0-02 MG Boundary Detection: 15 decoys x 63 + target 2048 x 79 = 1,024 ACTs.
+    {
+        RegionMap map15;
+        map15.configure("OURS", 1.1, 2.0, 1.0);
+        map15.setGeometry(64u, 15u);
+        for (unsigned d = 0; d < 15u; ++d)
+        {
+            const unsigned decoyRow = 64u + d;
+            for (unsigned a = 0; a < 63u; ++a)
+                map15.noteActivate(0u, decoyRow, nullptr);
+        }
+        for (unsigned a = 0; a < 79u; ++a)
+            map15.noteActivate(0u, 2048u, nullptr);
+        EXPECT_EQ(0u, map15.level(2048u / 64u));
+
+        RegionMap map31;
+        map31.configure("OURS", 1.1, 2.0, 1.0);
+        EXPECT_EQ(31u, map31.misraK());
+        EXPECT_EQ(1024u, map31.detectWindow());
+        EXPECT_EQ(32u, map31.alarmAt());
+        for (unsigned d = 0; d < 15u; ++d)
+        {
+            const unsigned decoyRow = 64u + d;
+            for (unsigned a = 0; a < 63u; ++a)
+                map31.noteActivate(0u, decoyRow, nullptr);
+        }
+        for (unsigned a = 0; a < 79u; ++a)
+            map31.noteActivate(0u, 2048u, nullptr);
+        EXPECT_EQ(1u, map31.level(2048u / 64u));
+    }
+
+    // 12. P0-04 Nested UE During Replay (12a succeeds in 2 attempts; 12b exhausts safely).
+    {
+        ClosedLoopOptions nestedOpts = baseOpts;
+        nestedOpts.workload = "DEC";
+        nestedOpts.scheme = "OURS";
+        nestedOpts.attack = "NO_ATK";
+        nestedOpts.reportDelay = 32ull;
+
+        DirectInjectSpec spec12a;
+        spec12a.enabled = true;
+        spec12a.logicalRow = 2048u;
+        spec12a.burstColumn = 0u;
+        spec12a.codeword = 0u;
+        spec12a.bit0 = 14u;
+        spec12a.secondBit = true;
+        spec12a.bit1 = 15u;
+        spec12a.nestedReplayUe = true;
+        spec12a.nestedReplayCount = 1u;
+        const ClosedLoopResult res12a = runClosedLoopInternal(nestedOpts, &spec12a);
+        EXPECT_EQ(std::string("SUCCESS"), res12a.status) << res12a.error;
+        EXPECT_GE(res12a.nestedFaults, 1u);
+        EXPECT_EQ(2u, res12a.replayAttempts);
+        EXPECT_TRUE(res12a.bitExact);
+        EXPECT_FALSE(res12a.withheld);
+        EXPECT_FALSE(res12a.erroneousCommit);
+
+        DirectInjectSpec spec12b = spec12a;
+        spec12b.nestedReplayCount = 5u;
+        const ClosedLoopResult res12b = runClosedLoopInternal(nestedOpts, &spec12b);
+        EXPECT_EQ(std::string("SUCCESS"), res12b.status) << res12b.error;
+        EXPECT_TRUE(res12b.withheld);
+        EXPECT_TRUE(res12b.recoveryFailed);
+        EXPECT_FALSE(res12b.erroneousCommit);
+        EXPECT_EQ(std::string("NESTED_REPLAY_EXHAUSTED"), res12b.recovery);
+    }
+
+    // 13. P0-07 Early-Exit Residual Flip Under HBM3_SILENT_CE.
+    {
+        ClosedLoopOptions epOpts = baseOpts;
+        epOpts.workload = "W2";
+        epOpts.scheme = "OURS";
+        epOpts.genMode = "HBM3_STYLE";
+        epOpts.eccMode = "HBM3_SILENT_CE";
+        epOpts.attack = "NO_ATK";
+        epOpts.scale = 0.0625;
+
+        DirectInjectSpec epSpec;
+        epSpec.enabled = true;
+        epSpec.logicalRow = 71u;  // Region 1 offset 7 (toU=56, unswapped by 15 pairs; in W2 trackedRows).
+        epSpec.burstColumn = 0u;
+        epSpec.codeword = 0u;
+        epSpec.bit0 = 14u;
+        epSpec.secondBit = false;
+        epSpec.triggerPreAddSwap = true;
+
+        epOpts.disableEpilogueScrub = true;
+        const ClosedLoopResult resNoEp = runClosedLoopInternal(epOpts, &epSpec);
+        EXPECT_EQ(std::string("SUCCESS"), resNoEp.status) << resNoEp.error;
+        EXPECT_GE(resNoEp.latent, 1ull);
+        EXPECT_EQ(0ull, resNoEp.epilogueScrubRows);
+
+        epOpts.disableEpilogueScrub = false;
+        const ClosedLoopResult resEp = runClosedLoopInternal(epOpts, &epSpec);
+        EXPECT_EQ(std::string("SUCCESS"), resEp.status) << resEp.error;
+        EXPECT_EQ(0ull, resEp.latent);
+        EXPECT_GE(resEp.epilogueScrubRows, 64ull);
+        EXPECT_GT(resEp.epilogueScrubCycles, 0ull);
+        EXPECT_TRUE(resEp.bitExact);
     }
 }
 

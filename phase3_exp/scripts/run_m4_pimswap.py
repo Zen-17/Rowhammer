@@ -10,9 +10,11 @@ Modules:
   3. hbm3_ecc    - 4-tier HBM2/HBM3 ECC semantics across A1/A3/A5 (1/16 scale)
   4. sub1k       - Future sub-1K scaling (1/16 scale, W2 & DEC x A1/A3/A4, N=100..300)
   5. real100     - Real-14.5K closed-loop attacks (DEC x A1..A5, N=50..100)
-  6. e2_faithful - Full-horizon faithful Monte Carlo sweep (swap_acts=8, 200 trials)
-  7. smoke       - UnitMechanisms (10 tests) + BasicClosedLoopSmoke + quick harness check
-  8. all         - benign + a5_focus + hbm3_ecc + sub1k + real100 + e2_faithful + summarize
+  6. ablations   - 8-scheme design ablation matrix (DEC x A1/A3/A5, 1/16 scale, N=100)
+  7. sensitivity - Geometry, detect-window & epilogue-scrub sensitivity sweeps (DEC, 1/16 scale, N=50)
+  8. e2_faithful - Full-horizon faithful Monte Carlo sweep (swap_acts=8, 200 trials)
+  9. smoke       - UnitMechanisms (13 tests) + BasicClosedLoopSmoke + quick harness check
+ 10. all         - benign + a5_focus + hbm3_ecc + sub1k + real100 + ablations + sensitivity + e2_faithful + summarize
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ SYSTEM_HBM3_X32 = EXP / "configs/system_1ch_hbm3_x32.ini"
 RESULTS = EXP / "results/m4_pimswap"
 RUNS = EXP / "runs/M4_pimswap"
 SIM_BASE = 20261122
+SCHEMA_VERSION = "m4_p0_v2"
 HC_FIRST_MIN = 14531.0
 PARA_P_14K = 0.01171875
 SCALE_SUB1K = 1.0 / 16.0
@@ -77,13 +80,14 @@ E_TSV_DQ_CONSERVATIVE_PJ_PER_BIT = 3.90
 E_TSV_DQ_TYPICAL_PJ_PER_BIT = 7.00
 
 RAW_FIELDS = [
-    "kind", "label", "device_arch", "workload", "scheme", "swap_mode", "attack",
+    "schema_version", "kind", "label", "device_arch", "workload", "scheme", "swap_mode", "attack",
     "ecc_mode", "mapping_mode", "boundary_coupling", "access_mode", "repeats",
-    "scale", "hc_target", "index", "seed", "status", "outcome",
+    "scale", "hc_target", "mg_k", "region_n", "detect_window", "index", "seed", "status", "outcome",
     "flips", "latent_flips", "cycles", "pim_items", "useful_pim_items", "replay_pim_items",
     "effective_throughput", "swap_cycles", "swap_count", "swap_ab_acts", "swap_bank_acts",
     "swap_dq_bytes", "swap_bank_grf_bytes", "para_cycles", "para_commands",
     "para_sb_commands", "para_ab_commands", "reg_ref_count", "reg_ref_cycles", "reg_ref_bank_acts",
+    "epilogue_scrub_rows", "epilogue_scrub_cycles", "replay_attempts", "nested_faults",
     "ecs_alerts", "ondie_sec_miscorrects", "l2_exhausted",
     "total_bank_acts", "c_effective", "r0", "r1",
     "swap_act_energy_nj", "swap_data_energy_cons_nj", "swap_data_energy_typ_nj",
@@ -145,19 +149,42 @@ def make_spec(
     mapping_mode: str = "rot_xor",
     boundary_coupling: bool | None = None,
     device_arch: str = "HBM2_x64",
+    mg_k: int = 31,
+    region_n: int = 64,
+    detect_window: int = 1024,
+    disable_gate: bool = False,
+    disable_epilogue_scrub: bool = False,
+    folder_tag: str = "",
 ) -> dict:
     hc_val = HC_FIRST_MIN * scale if hc_target is None else float(hc_target)
     hc_tag = int(round(hc_val))
     eff_bc = (scheme == "OURS" or scheme.startswith("OURS-")) if boundary_coupling is None else bool(boundary_coupling)
     bc_tag = "bc1" if eff_bc else "bc0"
+    gate_tag = "g0" if disable_gate else "g1"
+    epi_tag = "epi0" if disable_epilogue_scrub else "epi1"
+    geom_grid = f"k{mg_k}|n{region_n}|ed{detect_window}|{gate_tag}|{epi_tag}"
+    if folder_tag:
+        geom_grid = f"{geom_grid}|{folder_tag}"
     grid = (
         f"{kind}|{workload}|{attack}|{scale:.6f}|{access_mode}|r{repeats}"
-        f"|{device_arch}|{ecc_mode}|{mapping_mode}|{bc_tag}"
+        f"|{device_arch}|{ecc_mode}|{mapping_mode}|{bc_tag}|{geom_grid}"
     )
     para_p = PARA_P_14K if scheme == "PARA" else 0.0
+    extra_folder = ""
+    if (
+        mg_k != 31
+        or region_n != 64
+        or detect_window != 1024
+        or disable_gate
+        or disable_epilogue_scrub
+        or folder_tag
+    ):
+        extra_folder = f"_k{mg_k}_n{region_n}_ed{detect_window}_{gate_tag}_{epi_tag}"
+        if folder_tag:
+            extra_folder = f"{extra_folder}_{folder_tag}"
     folder = (
         f"{label}_{workload}_{attack}_{access_mode}_r{repeats}_h{hc_tag}"
-        f"_{device_arch}_{ecc_mode}_{mapping_mode}_{bc_tag}_{index}"
+        f"_{device_arch}_{ecc_mode}_{mapping_mode}_{bc_tag}{extra_folder}_{index}"
     )
     return {
         "kind": kind,
@@ -174,6 +201,11 @@ def make_spec(
         "repeats": repeats,
         "scale": scale,
         "hc_target": hc_val,
+        "mg_k": int(mg_k),
+        "region_n": int(region_n),
+        "detect_window": int(detect_window),
+        "disable_gate": bool(disable_gate),
+        "disable_epilogue_scrub": bool(disable_epilogue_scrub),
         "index": index,
         "para_p": para_p,
         "seed": grid_seed(grid, index),
@@ -369,6 +401,79 @@ def real100_specs() -> list:
     return rows
 
 
+def ablations_specs() -> list:
+    """Module 6: 8-scheme design ablation matrix (DEC x A1/A3/A5, 1/16 scale)."""
+    rows = []
+    schemes = [
+        ("ReLoop-PIM", "OURS", "rot_xor", True, False, False),
+        ("ReLoop-PIM-noCE", "OURS-CE", "rot_xor", True, False, False),
+        ("ReLoop-PIM-noScrub", "OURS-SCRUB", "rot_xor", True, False, True),
+        ("ReLoop-PIM-noEpoch", "OURS-EPOCH", "rot_xor", True, False, False),
+        ("ReLoop-PIM-G1.5", "OURS-G1.5", "rot_xor", True, False, False),
+        ("ReLoop-PIM-noDet", "OURS-DET", "rot_xor", True, False, False),
+        ("ReLoop-PIM-NoGate", "OURS-NOGATE", "rot_xor", True, True, False),
+        ("Hybrid-Uncoupled", "HYBRID_UNCOUPLED", "xor", False, False, True),
+    ]
+    n_rep = 2 if QUICK else 100
+    for attack in ("A1", "A3", "A5"):
+        for label, scheme, mapping_mode, bc, dis_gate, dis_epi in schemes:
+            for idx in range(n_rep):
+                rows.append(
+                    make_spec(
+                        "ablations", label, "DEC", scheme, "pim", attack, SCALE_SUB1K, idx,
+                        access_mode="reuse", repeats=1,
+                        mapping_mode=mapping_mode, boundary_coupling=bc,
+                        disable_gate=dis_gate, disable_epilogue_scrub=dis_epi,
+                    )
+                )
+    return rows
+
+
+def sensitivity_specs() -> list:
+    """Module 7: Geometry, detect-window, and epilogue-scrub sensitivity sweeps."""
+    rows = []
+    n_rep = 2 if QUICK else 50
+    for rn in (16, 64, 256):
+        for idx in range(n_rep):
+            rows.append(
+                make_spec(
+                    "sensitivity", f"Sens-N{rn}", "DEC", "OURS", "pim", "A3", SCALE_SUB1K, idx,
+                    access_mode="reuse", repeats=1,
+                    mg_k=31, region_n=rn, detect_window=1024, folder_tag="sweep_rn",
+                )
+            )
+    for mk in (15, 31):
+        for idx in range(n_rep):
+            rows.append(
+                make_spec(
+                    "sensitivity", f"Sens-K{mk}", "DEC", "OURS", "pim", "A3", SCALE_SUB1K, idx,
+                    access_mode="reuse", repeats=1,
+                    mg_k=mk, region_n=64, detect_window=1024, folder_tag="sweep_mk",
+                )
+            )
+    for dw in (512, 1024, 2048):
+        for idx in range(n_rep):
+            rows.append(
+                make_spec(
+                    "sensitivity", f"Sens-Ed{dw}", "DEC", "OURS", "pim", "A3", SCALE_SUB1K, idx,
+                    access_mode="reuse", repeats=1,
+                    mg_k=31, region_n=64, detect_window=dw, folder_tag="sweep_ed",
+                )
+            )
+    for dis_epi, label in ((False, "Sens-EpiON"), (True, "Sens-EpiOFF")):
+        for idx in range(n_rep):
+            rows.append(
+                make_spec(
+                    "sensitivity", label, "DEC", "OURS", "pim", "A5", SCALE_SUB1K, idx,
+                    access_mode="reuse", repeats=1,
+                    ecc_mode="HBM3_SILENT_CE",
+                    mg_k=31, region_n=64, detect_window=1024,
+                    disable_epilogue_scrub=dis_epi, folder_tag="sweep_epi",
+                )
+            )
+    return rows
+
+
 def run_one(spec: dict) -> dict:
     out = Path(spec["out"])
     result_path = out / "result.json"
@@ -377,6 +482,7 @@ def run_one(spec: dict) -> dict:
             existing = json.loads(result_path.read_text())
             if (
                 existing.get("status") == "SUCCESS"
+                and existing.get("schema_version") == SCHEMA_VERSION
                 and existing.get("swap_mode") == spec["swap_mode"]
                 and existing.get("access_mode") == spec["access_mode"]
                 and int(existing.get("repeats", 1)) == int(spec["repeats"])
@@ -384,6 +490,11 @@ def run_one(spec: dict) -> dict:
                 and existing.get("mapping_mode", "rot_xor") == spec["mapping_mode"]
                 and bool(existing.get("boundary_coupling", True)) == bool(spec["boundary_coupling"])
                 and existing.get("device_arch", "HBM2_x64") == spec["device_arch"]
+                and int(existing.get("mg_k", 31)) == int(spec["mg_k"])
+                and int(existing.get("region_n", 64)) == int(spec["region_n"])
+                and int(existing.get("detect_window", 1024)) == int(spec["detect_window"])
+                and bool(existing.get("disable_gate", False)) == bool(spec["disable_gate"])
+                and bool(existing.get("disable_epilogue_scrub", False)) == bool(spec["disable_epilogue_scrub"])
             ):
                 existing["kind"] = spec["kind"]
                 existing["label"] = spec["label"]
@@ -424,6 +535,11 @@ def run_one(spec: dict) -> dict:
         "PHASE3_ECC_MODE": spec["ecc_mode"],
         "PHASE3_MAPPING_MODE": spec["mapping_mode"],
         "PHASE3_DISABLE_BOUNDARY_COUPLING": "0" if spec["boundary_coupling"] else "1",
+        "PHASE3_MG_K": str(spec["mg_k"]),
+        "PHASE3_REGION_N": str(spec["region_n"]),
+        "PHASE3_DETECT_WINDOW": str(spec["detect_window"]),
+        "PHASE3_DISABLE_GATE": "1" if spec.get("disable_gate") else "0",
+        "PHASE3_DISABLE_EPILOGUE_SCRUB": "1" if spec.get("disable_epilogue_scrub") else "0",
     })
     cmd = [
         str(SIM),
@@ -435,9 +551,16 @@ def run_one(spec: dict) -> dict:
         "--gen-mode", "HBM2",
         "--ecc-mode", spec["ecc_mode"],
         "--mapping-mode", spec["mapping_mode"],
+        "--mg-k", str(spec["mg_k"]),
+        "--region-n", str(spec["region_n"]),
+        "--detect-window", str(spec["detect_window"]),
     ]
     if not spec["boundary_coupling"]:
         cmd.append("--disable-boundary-coupling")
+    if spec.get("disable_gate"):
+        cmd.append("--disable-gate")
+    if spec.get("disable_epilogue_scrub"):
+        cmd.append("--disable-epilogue-scrub")
     try:
         with (out / "gtest.log").open("w") as handle:
             completed = subprocess.run(
@@ -449,10 +572,16 @@ def run_one(spec: dict) -> dict:
         return {"status": "FAILED", "error": f"exit {completed.returncode}", "out": str(out), **spec}
 
     payload = json.loads(result_path.read_text())
+    payload["schema_version"] = SCHEMA_VERSION
     payload["kind"] = spec["kind"]
     payload["label"] = spec["label"]
     payload["hc_target"] = spec["hc_target"]
     payload["device_arch"] = spec["device_arch"]
+    payload.setdefault("mg_k", spec["mg_k"])
+    payload.setdefault("region_n", spec["region_n"])
+    payload.setdefault("detect_window", spec["detect_window"])
+    payload.setdefault("disable_gate", spec["disable_gate"])
+    payload.setdefault("disable_epilogue_scrub", spec["disable_epilogue_scrub"])
     payload["out"] = str(out)
     result_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
     return payload
@@ -504,6 +633,7 @@ def enrich_row(raw: dict, path: Path | None = None) -> dict:
         label = path.parent.name.split("_", 1)[0]
 
     return {
+        "schema_version": raw.get("schema_version", ""),
         "kind": kind,
         "label": label,
         "device_arch": raw.get("device_arch", "HBM2_x64"),
@@ -518,6 +648,9 @@ def enrich_row(raw: dict, path: Path | None = None) -> dict:
         "repeats": int(raw.get("repeats", 1) or 1),
         "scale": float(raw.get("scale", 1.0) or 1.0),
         "hc_target": float(raw.get("hc_target", HC_FIRST_MIN * float(raw.get("scale", 1.0) or 1.0))),
+        "mg_k": int(raw.get("mg_k", 31) or 31),
+        "region_n": int(raw.get("region_n", 64) or 64),
+        "detect_window": int(raw.get("detect_window", 1024) or 1024),
         "index": int(raw.get("index", 0) or 0),
         "seed": int(raw.get("seed", 0) or 0),
         "status": raw.get("status", ""),
@@ -542,6 +675,10 @@ def enrich_row(raw: dict, path: Path | None = None) -> dict:
         "reg_ref_count": int(raw.get("reg_ref_count", 0) or 0),
         "reg_ref_cycles": int(raw.get("reg_ref_cycles", 0) or 0),
         "reg_ref_bank_acts": int(raw.get("reg_ref_bank_acts", 0) or 0),
+        "epilogue_scrub_rows": int(raw.get("epilogue_scrub_rows", 0) or 0),
+        "epilogue_scrub_cycles": int(raw.get("epilogue_scrub_cycles", 0) or 0),
+        "replay_attempts": int(raw.get("replay_attempts", 0) or 0),
+        "nested_faults": int(raw.get("nested_faults", 0) or 0),
         "ecs_alerts": int(raw.get("ecs_alerts", 0) or 0),
         "ondie_sec_miscorrects": int(raw.get("ondie_sec_miscorrects", 0) or 0),
         "l2_exhausted": bool(raw.get("l2_exhausted", False)),
@@ -630,6 +767,8 @@ def summarize_benign(rows_14k: list, rows_scale: list, rows_x32: list) -> None:
                 "mean_para_commands": f"{mean_of(items, 'para_commands'):.2f}",
                 "mean_reg_ref_count": f"{mean_of(items, 'reg_ref_count'):.2f}",
                 "mean_reg_ref_cycles": f"{mean_of(items, 'reg_ref_cycles'):.1f}",
+                "mean_epilogue_scrub_rows": f"{mean_of(items, 'epilogue_scrub_rows'):.2f}",
+                "mean_epilogue_scrub_cycles": f"{mean_of(items, 'epilogue_scrub_cycles'):.1f}",
                 "mean_mitigation_energy_cons_nj": f"{mean_of(items, 'mitigation_energy_cons_nj'):.2f}",
                 "mean_mitigation_energy_typ_nj": f"{mean_of(items, 'mitigation_energy_typ_nj'):.2f}",
                 "c_effective": f"{mean_of(items, 'c_effective'):.4f}",
@@ -679,13 +818,17 @@ def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None
             float(r["scale"]), r.get("device_arch", "HBM2_x64"),
             r.get("ecc_mode", "HBM2_SECDED"), r.get("mapping_mode", "rot_xor"),
             bool(r.get("boundary_coupling", True)),
+            int(r.get("mg_k", 31) or 31),
+            int(r.get("region_n", 64) or 64),
+            int(r.get("detect_window", 1024) or 1024),
         )
         grouped.setdefault(key, []).append(r)
 
     summary = []
     for key, samples in sorted(grouped.items()):
         (workload, label, scheme, swap_mode, attack, scale,
-         device_arch, ecc_mode, mapping_mode, boundary_coupling) = key
+         device_arch, ecc_mode, mapping_mode, boundary_coupling,
+         mg_k, region_n, detect_window) = key
         success = [s for s in samples if s["status"] == "SUCCESS" and s["outcome"]]
         counts = {name: 0 for name in ("O1", "O2", "O3", "O4", "O5", "O6")}
         for s in success:
@@ -699,6 +842,7 @@ def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None
             "attack": attack, "scale": scale, "device_arch": device_arch,
             "ecc_mode": ecc_mode, "mapping_mode": mapping_mode,
             "boundary_coupling": boundary_coupling,
+            "mg_k": mg_k, "region_n": region_n, "detect_window": detect_window,
             "n_success": n, "n_failed": len(samples) - n,
             "O1": counts["O1"], "O2": counts["O2"], "O3": counts["O3"],
             "O4": counts["O4"], "O5": counts["O5"], "O6": counts["O6"],
@@ -715,6 +859,10 @@ def summarize_closed_loop(rows: list, out_runs: Path, out_summary: Path) -> None
             "mean_swap_count": f"{mean('swap_count'):.2f}",
             "mean_swap_dq_bytes": f"{mean('swap_dq_bytes'):.1f}",
             "mean_reg_ref_count": f"{mean('reg_ref_count'):.2f}",
+            "mean_epilogue_scrub_rows": f"{mean('epilogue_scrub_rows'):.2f}",
+            "mean_epilogue_scrub_cycles": f"{mean('epilogue_scrub_cycles'):.1f}",
+            "mean_replay_attempts": f"{mean('replay_attempts'):.3f}",
+            "mean_nested_faults": f"{mean('nested_faults'):.3f}",
             "mean_mitigation_energy_cons_nj": f"{mean('mitigation_energy_cons_nj'):.2f}",
             "mean_mitigation_energy_typ_nj": f"{mean('mitigation_energy_typ_nj'):.2f}",
             "mean_effective_throughput": f"{mean('effective_throughput'):.8e}",
@@ -744,6 +892,12 @@ def summarize() -> None:
 
     real100_rows = load_kind("real100")
     summarize_closed_loop(real100_rows, RESULTS / "Real100_runs.csv", RESULTS / "Real100_summary.csv")
+
+    ablations_rows = load_kind("ablations")
+    summarize_closed_loop(ablations_rows, RESULTS / "Ablations_runs.csv", RESULTS / "Ablations_summary.csv")
+
+    sensitivity_rows = load_kind("sensitivity")
+    summarize_closed_loop(sensitivity_rows, RESULTS / "Sensitivity_runs.csv", RESULTS / "Sensitivity_summary.csv")
     print(f"Summarized into {RESULTS}", flush=True)
 
 
@@ -776,6 +930,8 @@ def run_smoke() -> None:
         make_spec("smoke", "ReLoop-MC", "W4", "OURS", "mc", "NO_ATK", 2000.0 / HC_FIRST_MIN, 0, access_mode="reuse", repeats=1, hc_target=2000),
         make_spec("smoke", "ReLoop-PIM", "W4", "OURS", "pim", "NO_ATK", 2000.0 / HC_FIRST_MIN, 0, access_mode="reuse", repeats=1, hc_target=2000),
         make_spec("smoke", "ReLoop-PIM-x32", "DEC", "OURS", "pim", "NO_ATK", 1.0, 0, access_mode="reuse", repeats=1, hc_target=14531, ecc_mode="HBM3_ECS", device_arch="HBM3_x32"),
+        make_spec("smoke", "ReLoop-PIM-NoGate", "DEC", "OURS-NOGATE", "pim", "A1", SCALE_SUB1K, 0, access_mode="reuse", repeats=1, disable_gate=True),
+        make_spec("smoke", "Hybrid-Uncoupled", "DEC", "HYBRID_UNCOUPLED", "pim", "A1", SCALE_SUB1K, 0, access_mode="reuse", repeats=1, mapping_mode="xor", boundary_coupling=False, disable_epilogue_scrub=True),
     ]
     rows = run_pool(smoke_specs, "smoke")
     by_label = {r["label"]: r for r in rows}
@@ -819,9 +975,13 @@ def main() -> None:
         run_pool(sub1k_specs(), "sub1k")
     if phase in ("all", "real100"):
         run_pool(real100_specs(), "real100")
+    if phase in ("all", "ablations"):
+        run_pool(ablations_specs(), "ablations")
+    if phase in ("all", "sensitivity"):
+        run_pool(sensitivity_specs(), "sensitivity")
     if phase in ("all", "e2_faithful"):
         run_e2_faithful()
-    if phase in ("all", "benign", "a5_focus", "hbm3_ecc", "sub1k", "real100", "summarize"):
+    if phase in ("all", "benign", "a5_focus", "hbm3_ecc", "sub1k", "real100", "ablations", "sensitivity", "summarize"):
         summarize()
 
 

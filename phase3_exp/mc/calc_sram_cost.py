@@ -20,31 +20,31 @@ def compute_sram_cost() -> dict:
             "component": "region_map_table",
             "scope": "per pseudo-channel",
             "entries": 256,
-            "bits_per_entry": 95,
-            "total_bits": 256 * 95,
-            "total_bytes": (256 * 95) // 8,
-            "formula": "256 * (6(key_old) + 6(key_new) + 6(next_pair) + 2(state) + 2(quiet_cnt) + 1(alarmed) + 8(epoch_tag) + 64(migrated_bitmap))",
-            "notes": "Full 95-bit variant with migrated bitmap. Pointer-only variant (without bitmap): 31 bits/region = 7936 bits = 992 bytes."
+            "bits_per_entry": 96,
+            "total_bits": 256 * 96,
+            "total_bytes": (256 * 96) // 8,
+            "formula": "256 * (6(key_old) + 6(key_new) + 6(next_pair) + 2(state) + 2(quiet_cnt) + 1(alarmed) + 1(dirty) + 8(epoch_tag) + 64(migrated_bitmap))",
+            "notes": "Full 96-bit variant with dirty bit and migrated bitmap. Pointer-only variant (without bitmap): 32 bits/region = 8192 bits = 1024 bytes."
         },
         {
             "component": "misra_gries_detector",
             "scope": "per pseudo-channel",
-            "entries": 16 * 15,
+            "entries": 16 * 31,
             "bits_per_entry": 24,
-            "total_bits": 16 * 15 * 24,
-            "total_bytes": (16 * 15 * 24) // 8,
-            "formula": "16 * 15 * (14(row) + 10(count))",
-            "notes": "16 banks x 15 Misra-Gries slots/bank."
+            "total_bits": 16 * 31 * 24,
+            "total_bytes": (16 * 31 * 24) // 8,
+            "formula": "16 * 31 * (14(row) + 10(count))",
+            "notes": "16 banks x 31 Misra-Gries slots/bank for deterministic f_th=1/16 detection."
         },
         {
-            "component": "l2_soft_repair_cam",
+            "component": "l2_spare_table",
             "scope": "per pseudo-channel",
-            "entries": 16 * 16,
+            "entries": 16,
             "bits_per_entry": 19,
-            "total_bits": 16 * 16 * 19,
-            "total_bytes": (16 * 16 * 19) // 8,
-            "formula": "16 * 16 * (14(source_row) + 4(spare_idx) + 1(valid))",
-            "notes": "16 banks x 16 L2 spare entries/bank."
+            "total_bits": 16 * 19,
+            "total_bytes": (16 * 19) // 8,
+            "formula": "16 * (14(source_row) + 4(spare_idx) + 1(valid))",
+            "notes": "Channel-shared 16-entry AB-aligned L2 spare-row CAM across all 16 banks."
         },
         {
             "component": "compute_epoch_registers",

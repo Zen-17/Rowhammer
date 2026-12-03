@@ -14,18 +14,29 @@ const double kFth = 1.0 / 16.0;
 
 unsigned scaledPeriod(double value)
 {
+    if (value <= 1.0)
+        return 1u;
     unsigned period = static_cast<unsigned>(std::floor(value));
     return period < 1u ? 1u : period;
 }
 }  // namespace
 
+void RegionMap::updateAlarmThreshold()
+{
+    const unsigned fthCount =
+        static_cast<unsigned>(std::floor(static_cast<double>(detect_) * kFth));
+    const unsigned mgErr = detect_ / (misraK_ + 1u);
+    alarmAt_ = (fthCount > mgErr) ? (fthCount - mgErr) : fthCount;
+}
+
 void RegionMap::configure(const std::string& scheme, double g, double c, double scale)
 {
     const bool ours = scheme == "OURS" || scheme.compare(0, 5, "OURS-") == 0;
     if (scheme != "FIX" && scheme != "ADA" && !ours && scheme != "PARA" && scheme != "NONE" &&
-        scheme != "REACT" && scheme != "REACT_B0" && scheme != "REG_REF")
+        scheme != "REACT" && scheme != "REACT_B0" && scheme != "REG_REF" &&
+        scheme != "HYBRID_UNCOUPLED")
         throw std::invalid_argument(
-            "region scheme is not one of FIX, ADA, OURS, PARA, REACT, REACT_B0, REG_REF, NONE");
+            "region scheme is not one of FIX, ADA, OURS, HYBRID_UNCOUPLED, PARA, REACT, REACT_B0, REG_REF, NONE");
     if (!(scale > 0.0 && scale <= 1.0))
         throw std::invalid_argument("threshold_scale must be in (0, 1]");
     if (g <= 0.0 || c <= 0.0)
@@ -33,7 +44,8 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
     regionRows_ = kRegion;
     regionBits_ = 6;
     rotShift_ = 3;
-    misraK_ = 15;
+    baseDetect_ = kDetect;
+    misraK_ = 31;
     prngKeys_ = false;
     allowCeFastPeriod_ = false;
     epochCheck_ = (scheme == "FIX" || scheme == "ADA" || (ours && scheme != "OURS-EPOCH"));
@@ -45,18 +57,20 @@ void RegionMap::configure(const std::string& scheme, double g, double c, double 
     boundaryCoupling_ = ours;
     ceFeedback_ = ours && scheme != "OURS-CE";
     scrubOn_ = (scheme != "OURS-SCRUB" && scheme != "NONE" && scheme != "REACT" &&
-                scheme != "REACT_B0" && scheme != "PARA" && scheme != "REG_REF");
+                scheme != "REACT_B0" && scheme != "PARA" && scheme != "REG_REF" &&
+                scheme != "HYBRID_UNCOUPLED");
     epochCorrupt_ = scheme == "OURS-EPOCH";
-    detector_ = scheme == "ADA" || scheme == "REG_REF" || (ours && scheme != "OURS-DET");
-    recovery_ = scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" || ours;
+    detector_ = scheme == "ADA" || scheme == "REG_REF" || scheme == "HYBRID_UNCOUPLED" ||
+                (ours && scheme != "OURS-DET");
+    recovery_ = scheme == "REACT" || scheme == "REACT_B0" || scheme == "PARA" ||
+                scheme == "HYBRID_UNCOUPLED" || ours;
     const double hc = kHcMin * scale;
     const double safe = hc / g;
-    const unsigned detect = scaledPeriod(static_cast<double>(kDetect) * scale);
+    detect_ = scaledPeriod(static_cast<double>(baseDetect_) * scale);
     r1_ = scaledPeriod(safe / (c * static_cast<double>(regionRows_)));
-    r0_ = scaledPeriod((safe / c - static_cast<double>(detect)) / (kFth * static_cast<double>(regionRows_)));
-    detect_ = detect;
-    // Alarm when a single-row count is strictly greater than E_det / 16.
-    alarmAt_ = static_cast<unsigned>(std::floor(static_cast<double>(detect) * kFth));
+    r0_ = scaledPeriod((safe / c - static_cast<double>(detect_)) /
+                       (kFth * static_cast<double>(regionRows_)));
+    updateAlarmThreshold();
     swaps_ = 0;
     regRefCount_ = 0;
     regRefRows_.clear();
@@ -114,6 +128,7 @@ void RegionMap::setGeometry(unsigned regionRows, unsigned misraK)
         regionBits_ += 1u;
     rotShift_ = std::max(1u, regionBits_ / 2u);
     misraK_ = misraK;
+    updateAlarmThreshold();
     const double hc = kHcMin * lastScale_;
     const double safe = hc / lastG_;
     r1_ = scaledPeriod(safe / (lastC_ * static_cast<double>(regionRows_)));
@@ -122,6 +137,21 @@ void RegionMap::setGeometry(unsigned regionRows, unsigned misraK)
     Region initRegion;
     initRegion.migrated.assign(regionRows_, 0);
     regions_.assign(kRows / regionRows_, initRegion);
+    misra_.assign(kBanks, std::vector<Slot>(misraK_));
+    for (unsigned bank = 0; bank < kBanks; ++bank)
+        filled_[bank] = 0;
+}
+
+void RegionMap::setDetectWindow(unsigned baseDetect)
+{
+    if (baseDetect < 64u)
+        throw std::invalid_argument("baseDetect must be >= 64");
+    baseDetect_ = baseDetect;
+    detect_ = scaledPeriod(static_cast<double>(baseDetect_) * lastScale_);
+    const double safe = (kHcMin * lastScale_) / lastG_;
+    r0_ = scaledPeriod((safe / lastC_ - static_cast<double>(detect_)) /
+                       (kFth * static_cast<double>(regionRows_)));
+    updateAlarmThreshold();
     misra_.assign(kBanks, std::vector<Slot>(misraK_));
     for (unsigned bank = 0; bank < kBanks; ++bank)
         filled_[bank] = 0;
@@ -250,6 +280,8 @@ void RegionMap::swapOnce(unsigned regionIndex, ReadDisturbanceModel* model)
         region.migrated.assign(regionRows_, 0);
         region.nextPair = 0;
         region.epoch += 1;
+        region.actsSinceFullScrub = 0;
+        region.dirty = false;
         delta = region.keyOld ^ region.keyNew;
         if (delta == 0)
             delta = 1;
@@ -464,6 +496,8 @@ void RegionMap::noteCommand(unsigned row, const unsigned* banks, unsigned nBanks
     }
     const unsigned regIdx = regionOf(row);
     Region& region = regions_[regIdx];
+    region.actsSinceFullScrub += 1;
+    region.dirty = true;
     const unsigned every = period(regIdx);
     if (every == 0)
         return;
@@ -471,11 +505,20 @@ void RegionMap::noteCommand(unsigned row, const unsigned* banks, unsigned nBanks
     if (boundaryCoupling_)
     {
         const unsigned off = offsetOf(row);
-        if (off == 0u && regIdx > 0u && period(regIdx - 1u) > 0u)
-            regions_[regIdx - 1u].since += 1;
-        if (off + 1u == regionRows_ && regIdx + 1u < regions_.size() &&
-            period(regIdx + 1u) > 0u)
-            regions_[regIdx + 1u].since += 1;
+        if (off == 0u && regIdx > 0u)
+        {
+            regions_[regIdx - 1u].actsSinceFullScrub += 1;
+            regions_[regIdx - 1u].dirty = true;
+            if (period(regIdx - 1u) > 0u)
+                regions_[regIdx - 1u].since += 1;
+        }
+        if (off + 1u == regionRows_ && regIdx + 1u < regions_.size())
+        {
+            regions_[regIdx + 1u].actsSinceFullScrub += 1;
+            regions_[regIdx + 1u].dirty = true;
+            if (period(regIdx + 1u) > 0u)
+                regions_[regIdx + 1u].since += 1;
+        }
     }
     if (defer_)
         return;
@@ -592,6 +635,8 @@ void RegionMap::noteCe(unsigned bank, unsigned physicalRow)
     Region& region = regions_[regionOf(owner)];
     region.alarmed = true;
     region.quiet = 0;
+    region.hadCe = true;
+    region.dirty = true;
     const bool again = physicalRow < swapped_.size() && swapped_[physicalRow] != 0 && region.level >= 1 &&
                        spareOfLogical_[owner] < 0;
     if (again)
@@ -643,4 +688,43 @@ void RegionMap::noteCe(unsigned bank, unsigned physicalRow)
         if (every > 0)
             region.since = every;
     }
+}
+
+std::vector<unsigned> RegionMap::collectEpilogueScrubRows(ReadDisturbanceModel* model)
+{
+    std::vector<unsigned> scrubbedRows;
+    if (scheme_ == "NONE" || scheme_ == "PARA" || scheme_ == "REACT" || scheme_ == "REACT_B0" ||
+        regions_.empty())
+        return scrubbedRows;
+    const uint64_t safeFloor =
+        static_cast<uint64_t>(std::max(1.0, std::floor((kHcMin * lastScale_) / (2.0 * lastG_))));
+    std::vector<unsigned char> seen(kRows, 0);
+    for (unsigned r = 0; r < regions_.size(); ++r)
+    {
+        Region& region = regions_[r];
+        if (!region.dirty)
+            continue;
+        if (!(region.level >= 1u || region.alarmed || region.hadCe ||
+              region.actsSinceFullScrub >= safeFloor))
+            continue;
+        for (unsigned offset = 0; offset < regionRows_; ++offset)
+        {
+            const unsigned phys = physical(r * regionRows_ + offset);
+            if (phys >= kRows || seen[phys])
+                continue;
+            seen[phys] = 1;
+            for (unsigned bank = 0; bank < kBanks; ++bank)
+            {
+                if (scrub_ != nullptr)
+                    scrub_(bank, phys, phys, scrubContext_);
+                if (model != nullptr)
+                    model->noteSwap(bank, phys);
+            }
+            scrubbedRows.push_back(phys);
+        }
+        region.dirty = false;
+        region.actsSinceFullScrub = 0;
+        region.hadCe = false;
+    }
+    return scrubbedRows;
 }
